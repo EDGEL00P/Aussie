@@ -17,7 +17,6 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
@@ -67,6 +66,9 @@ private const val PREVIEW_REST_MS = 800L
 
 /** The docked monitor's width. The list keeps the rest of the frame. */
 private val MONITOR_W = 300.dp
+
+/** The bar's search field: one width in both views, so it never shifts. */
+private val SEARCH_W = 216.dp
 
 /**
  * One channel in the list: two lines of type and a progress rule. Compact
@@ -229,69 +231,61 @@ fun LiveScreen(
                 false
             },
     ) {
-        if (segment == "GUIDE") {
-            // A real guide needs height for stations, so it gets one compact bar.
+        // One bar for both views, so nothing moves or vanishes with the view. On
+        // the left is the search and what the view filters on: the station counts
+        // in the list, the sports filter in the guide. The wall, refresh and the
+        // view switch sit in the same place either time. With no channels the
+        // bar's counts, search and refresh are all dead controls; the empty or
+        // loading panel below is the only action.
+        if (channels.isNotEmpty()) {
             Row(
                 Modifier.fillMaxWidth().heightIn(min = TabBarHeight),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                SearchField(
-                    query = query,
-                    onQueryChange = { query = it },
-                    hint = "Search the guide",
-                    modifier = Modifier.width(230.dp),
-                )
-                Spacer(Modifier.width(10.dp))
-                SegmentBar(listOf("ALL", "SPORTS"), if (onlySports) "SPORTS" else "ALL") {
-                    onlySports = it == "SPORTS"
-                }
-                Spacer(Modifier.weight(1f))
-                SegmentBar(listOf("CHANNELS", "GUIDE"), segment) {
-                    segment = it
-                    group = "ALL"
-                }
-            }
-        } else if (channels.isNotEmpty()) {
-            // One bar, the way a set-top box draws it: the counts on the left,
-            // then search, the actions and the segment switch on the right.
-            // With no channels the bar's counts, search and refresh are all dead
-            // controls; the empty or loading panel below is the only action.
-            Row(
-                Modifier.fillMaxWidth().heightIn(min = TabBarHeight),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                // One line of counts. It names what is on now, or how many
-                // stations a filter leaves, but never both.
-                // Intrinsic width, capped: a weighted row split the bar with
-                // the trailing spacer and cut "1876 ON NOW" to "1876 ...".
-                Row(
-                    Modifier.widthIn(max = 300.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Txt("${channels.size} CHANNELS", slab(10.sp, MaterialTheme.colorScheme.primary, 2.2.sp), maxLines = 1)
-                    val secondary = when {
-                        filtered.size != channels.size -> "${filtered.size} SHOWING" to MaterialTheme.colorScheme.onSurfaceVariant
-                        onNow > 0 -> "$onNow ON NOW" to MaterialTheme.colorScheme.secondary
-                        else -> null
+                if (segment == "GUIDE") {
+                    SearchField(
+                        query = query,
+                        onQueryChange = { query = it },
+                        hint = "Search the guide",
+                        modifier = Modifier.width(SEARCH_W),
+                    )
+                    Spacer(Modifier.width(10.dp))
+                    // A chip, like the group rail's: one filter, not a second switch.
+                    GroupChip("SPORTS", selected = onlySports) { onlySports = !onlySports }
+                    Spacer(Modifier.weight(1f))
+                } else {
+                    // One line of counts. It names what is on now, or how many
+                    // stations a filter leaves, but never both. It takes what the
+                    // fixed controls leave and never crowds them: a long count
+                    // ellipsizes, and the view switch never leaves the screen.
+                    Row(
+                        Modifier.weight(1f, fill = false),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Txt("${channels.size} CHANNELS", slab(10.sp, MaterialTheme.colorScheme.primary, 2.2.sp), maxLines = 1)
+                        val secondary = when {
+                            filtered.size != channels.size -> "${filtered.size} SHOWING" to MaterialTheme.colorScheme.onSurfaceVariant
+                            onNow > 0 -> "$onNow ON NOW" to MaterialTheme.colorScheme.secondary
+                            else -> null
+                        }
+                        if (secondary != null) {
+                            Spacer(Modifier.width(9.dp))
+                            Txt(
+                                secondary.first,
+                                slab(10.sp, secondary.second, 1.8.sp),
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
                     }
-                    if (secondary != null) {
-                        Spacer(Modifier.width(9.dp))
-                        Txt(
-                            secondary.first,
-                            slab(10.sp, secondary.second, 1.8.sp),
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                    }
+                    Spacer(Modifier.width(10.dp))
+                    SearchField(
+                        query = query,
+                        onQueryChange = { query = it },
+                        hint = "Search channels",
+                        modifier = Modifier.width(SEARCH_W),
+                    )
                 }
-                Spacer(Modifier.width(10.dp))
-                SearchField(
-                    query = query,
-                    onQueryChange = { query = it },
-                    hint = "Search channels",
-                    modifier = Modifier.width(236.dp),
-                )
-                Spacer(Modifier.weight(1f))
                 if (state.multiview.isNotEmpty()) {
                     GhostButton(
                         "${state.multiview.size}/${state.multiviewLimit}",
@@ -302,8 +296,16 @@ fun LiveScreen(
                     Spacer(Modifier.width(8.dp))
                 }
                 if (prefs.hasIptv) {
+                    // Refresh what is on screen: the guide in the guide, the playlist in the list.
                     IconAction(Glyph.Refresh) {
-                        scope.launch { state.loadIptv(prefs, true) }
+                        scope.launch {
+                            val iptv = state.iptv
+                            if (segment == "GUIDE" && iptv != null) {
+                                state.loadGuide(prefs, iptv, iptv.channels, true)
+                            } else {
+                                state.loadIptv(prefs, true)
+                            }
+                        }
                     }
                     Spacer(Modifier.width(8.dp))
                 }
