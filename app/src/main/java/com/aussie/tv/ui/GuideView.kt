@@ -27,10 +27,12 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshots.SnapshotStateMap
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
@@ -44,6 +46,7 @@ import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -188,13 +191,19 @@ fun GuideView(
     var guideFocused by remember { mutableStateOf(false) }
     var heldKey by remember { mutableStateOf<String?>(null) }
     val listState = rememberLazyListState()
-    val requesters = remember { HashMap<String, FocusRequester>() }
-    fun requesterFor(key: String): FocusRequester =
-        requesters.getOrPut(key) { FocusRequester() }
-
-    // Bound requester map over multi-day launcher sessions.
-    LaunchedEffect(windowStart, rows.size) {
-        if (requesters.size > 400) requesters.clear()
+    val density = LocalDensity.current
+    // Every guide cell on screen, by cell key. A cell registers while it is
+    // composed and leaves when it goes, so the map never grows over a long
+    // session and a request can never reach a cell that is gone.
+    val live = remember { mutableStateMapOf<String, FocusRequester>() }
+    // The cell that should hold the ring but was not composed yet. It registers
+    // when its row scrolls in, and this hands it the ring at that moment.
+    var pendingFocus by remember { mutableStateOf<String?>(null) }
+    val pendingCell = pendingFocus?.let { live[it] }
+    LaunchedEffect(pendingFocus, pendingCell) {
+        val requester = pendingCell ?: return@LaunchedEffect
+        runCatching { requester.requestFocus() }
+        pendingFocus = null
     }
 
     // When opened over live video (or with an active channel), scroll to the watching channel.
@@ -210,6 +219,45 @@ fun GuideView(
     fun visible(entry: ChannelGuide): List<Program> =
         entry.programs.filter { it.stop > windowStart && it.start < windowEnd }
 
+    /** The cell of [row] at [anchor]: what is on then, else what follows, else the last. */
+    fun cellKey(row: ChannelGuide, anchor: Long): String {
+        val blocks = visible(row)
+        val hit = blocks.firstOrNull { anchor >= it.start && anchor < it.stop }
+            ?: blocks.firstOrNull { it.start >= anchor }
+            ?: blocks.lastOrNull()
+        return "${row.channel.id}:${hit?.start ?: 0}"
+    }
+
+    /**
+     * Hands the ring to the cell [key]. A cell that is on screen takes it at
+     * once. One that is not composed yet is remembered instead, and the caller
+     * brings its row in; the pending effect above gives it the ring then.
+     * Returns false in that second case.
+     */
+    fun focusCell(key: String): Boolean {
+        val requester = live[key]
+        if (requester == null) {
+            pendingFocus = key
+            return false
+        }
+        return runCatching { requester.requestFocus() }.isSuccess
+    }
+
+    /**
+     * Brings row [index] into the viewport with the smallest jump: a row below
+     * the window enters along the bottom edge, so the rows above it stay put.
+     * A jump, never an animation, so a run of presses keeps up with the remote.
+     */
+    suspend fun reveal(index: Int) {
+        val info = listState.layoutInfo
+        if (info.visibleItemsInfo.any { it.index == index }) return
+        val pitch = with(density) { (ROW_HEIGHT + 3.dp).toPx() }
+        val perWindow = maxOf(1, ((info.viewportEndOffset - info.viewportStartOffset) / pitch).toInt())
+        val last = info.visibleItemsInfo.lastOrNull()?.index ?: -1
+        val top = if (index > last) index - perWindow + 1 else index
+        listState.scrollToItem(top.coerceIn(0, index))
+    }
+
     /**
      * Real guide behaviour: moving up or down holds the clock. Returns false
      * when pressing UP on row 0 so focus naturally leaves the grid to the
@@ -220,19 +268,7 @@ fun GuideView(
         val target = rowIndex + if (up) -1 else 1
         if (target < 0) return false
         if (target >= rows.size) return true
-        val blocks = visible(rows[target])
-        val hit = blocks.firstOrNull { anchor >= it.start && anchor < it.stop }
-            ?: blocks.firstOrNull { it.start >= anchor }
-            ?: blocks.lastOrNull()
-        val key = "${rows[target].channel.id}:${hit?.start ?: 0}"
-        val focused = runCatching { requesterFor(key).requestFocus(); true }.getOrDefault(false)
-        if (!focused) {
-            scope.launch {
-                listState.scrollToItem(target)
-                delay(40)
-                runCatching { requesterFor(key).requestFocus() }
-            }
-        }
+        if (!focusCell(cellKey(rows[target], anchor))) scope.launch { reveal(target) }
         return true
     }
 
@@ -249,23 +285,26 @@ fun GuideView(
         fallback
     }
 
-    // A refresh or a window step rebuilds the rows. Put the ring back on the
-    // programme the viewer was on, so the remote never jumps to the search.
+    // A refresh or a window step rebuilds the rows while the ring is on one of
+    // them. Put it back on the programme the viewer was on, or on what took its
+    // place in the new window, so the remote never jumps to the search. Only an
+    // on-screen cell is used: this must never pull the viewer to another row.
     LaunchedEffect(rows, windowStart, guideFocused) {
-        val key = heldKey ?: return@LaunchedEffect
+        val held = heldKey ?: return@LaunchedEffect
         if (!guideFocused) return@LaunchedEffect
-        val channelId = key.substringBeforeLast(':')
-        if (rows.none { it.channel.id == channelId }) return@LaunchedEffect
-        runCatching { requesterFor(key).requestFocus() }
+        val channelId = held.substringBeforeLast(':')
+        val heldStart = held.substringAfterLast(':').toLongOrNull() ?: 0L
+        val index = rows.indexOfFirst { it.channel.id == channelId }
+        if (index < 0) return@LaunchedEffect
+        val anchor = if (heldStart > 0L) heldStart + 1 else windowStart
+        if (!focusCell(cellKey(rows[index], anchor))) pendingFocus = null
     }
 
+    // Opened over live video, the ring starts on the first station's first block.
     LaunchedEffect(overlay, rows.firstOrNull()?.channel?.id) {
         if (!overlay) return@LaunchedEffect
         val first = rows.firstOrNull() ?: return@LaunchedEffect
-        val visible = first.programs.firstOrNull { it.stop > windowStart && it.start < windowEnd }
-        val key = if (visible != null) "${first.channel.id}:${visible.start}" else "${first.channel.id}:empty"
-        delay(80)
-        runCatching { requesterFor(key).requestFocus() }
+        focusCell(cellKey(first, windowStart))
     }
 
     Column(modifier) {
@@ -331,7 +370,11 @@ fun GuideView(
             LazyColumn(
                 state = listState,
                 modifier = listMod
-                    .onFocusChanged { guideFocused = it.hasFocus },
+                    .onFocusChanged {
+                        guideFocused = it.hasFocus
+                        // A ring that leaves the grid cancels any cell still waiting for it.
+                        if (!it.hasFocus) pendingFocus = null
+                    },
                 verticalArrangement = Arrangement.spacedBy(3.dp),
             ) {
                 itemsIndexed(
@@ -346,11 +389,12 @@ fun GuideView(
                         nowMs = nowMs,
                         nowFraction = nowFraction,
                         reminderKeys = reminderKeys,
-                        requesterFor = ::requesterFor,
+                        registry = live,
                         onFocusCell = { program ->
                             focusedChannel = entry.channel
                             focusedProgram = program
                             heldKey = "${entry.channel.id}:${program.start}"
+                            pendingFocus = null
                         },
                         onPick = { program -> picked = entry.channel to program },
                         onVertical = { anchor, up -> moveVertically(index, anchor, up) },
@@ -516,6 +560,21 @@ private fun TimeRuler(
     }
 }
 
+/**
+ * The ring's handle on one guide cell. It lives exactly as long as the cell is
+ * composed, and [registry] holds only handles that are on screen, so a request
+ * can never reach a cell that is gone.
+ */
+@Composable
+private fun cellRequester(key: String, registry: SnapshotStateMap<String, FocusRequester>): FocusRequester {
+    val requester = remember(key) { FocusRequester() }
+    DisposableEffect(key) {
+        registry[key] = requester
+        onDispose { if (registry[key] === requester) registry.remove(key) }
+    }
+    return requester
+}
+
 @Composable
 private fun GuideRow(
     index: Int,
@@ -525,7 +584,7 @@ private fun GuideRow(
     nowMs: Long,
     nowFraction: Float,
     reminderKeys: Set<String>,
-    requesterFor: (String) -> FocusRequester,
+    registry: SnapshotStateMap<String, FocusRequester>,
     onFocusCell: (Program) -> Unit,
     onPick: (Program) -> Unit,
     onVertical: (Long, Boolean) -> Boolean,
@@ -568,7 +627,7 @@ private fun GuideRow(
                         modifier = Modifier
                             .weight(1f)
                             .fillMaxHeight()
-                            .focusRequester(requesterFor("${entry.channel.id}:0"))
+                            .focusRequester(cellRequester("${entry.channel.id}:0", registry))
                             .onFocusChanged { if (it.isFocused) onFocusCell(emptyProgram(windowStart, windowEnd)) },
                         onClick = { onPick(emptyProgram(windowStart, windowEnd)) },
                     )
@@ -598,7 +657,7 @@ private fun GuideRow(
                                 modifier = Modifier
                                     .weight(minutes.toFloat())
                                     .fillMaxHeight()
-                                    .focusRequester(requesterFor("${entry.channel.id}:${program.start}"))
+                                    .focusRequester(cellRequester("${entry.channel.id}:${program.start}", registry))
                                     .onFocusChanged { if (it.isFocused) onFocusCell(program) }
                                     .onPreviewKeyEvent { event ->
                                         val vertical = event.key == Key.DirectionUp ||
