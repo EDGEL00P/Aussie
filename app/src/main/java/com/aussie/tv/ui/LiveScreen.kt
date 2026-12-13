@@ -578,36 +578,18 @@ private fun ChannelRow(
     onActions: () -> Unit,
     onClick: () -> Unit,
 ) {
-    var longPress by remember { mutableStateOf(false) }
+    // Menu and a long OK both open the station's actions. Focusable owns the long
+    // press, so it is the same hold here as on every other surface.
     Focusable(
-        modifier = modifier
-            .height(ROW_H)
-            .onPreviewKeyEvent { event ->
-                val center = event.key == Key.DirectionCenter || event.key == Key.Enter
-                when {
-                    event.type == KeyEventType.KeyDown && event.key == Key.Menu -> {
-                        onActions(); true
-                    }
-                    event.type == KeyEventType.KeyDown && center &&
-                        event.nativeKeyEvent.repeatCount > 0 -> {
-                        if (!longPress) {
-                            longPress = true
-                            onActions()
-                        }
-                        true
-                    }
-                    event.type == KeyEventType.KeyUp && center && longPress -> {
-                        longPress = false; true
-                    }
-                    else -> false
-                }
-            },
+        modifier = modifier.height(ROW_H),
         shape = RoundedCornerShape(Radii.md),
         baseBorder = Color.Transparent,
         focusBorder = MaterialTheme.colorScheme.primary,
         background = MaterialTheme.colorScheme.background.copy(alpha = 0.38f),
-        scaleTo = 1.01f,
+        // Wide rows lift less than cards: the monitor sits 14 dp to the left.
+        scaleTo = 1.04f,
         onFocus = onFocus,
+        onLongClick = onActions,
         onClick = onClick,
     ) {
         Row(

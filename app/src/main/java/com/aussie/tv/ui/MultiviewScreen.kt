@@ -33,11 +33,6 @@ import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.input.key.Key
-import androidx.compose.ui.input.key.KeyEventType
-import androidx.compose.ui.input.key.key
-import androidx.compose.ui.input.key.onPreviewKeyEvent
-import androidx.compose.ui.input.key.type
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -194,28 +189,9 @@ private fun MultiviewTile(
     // Only the highlighted tile is heard.
     LaunchedEffect(audible, player) { player?.volume = if (audible) 1f else 0f }
 
-    var longPress by remember { mutableStateOf(false) }
+    // Menu and a long OK take the tile off the wall; Focusable owns the long press.
     Focusable(
-        modifier = modifier.onPreviewKeyEvent { event ->
-            val center = event.key == Key.DirectionCenter || event.key == Key.Enter
-            when {
-                event.type == KeyEventType.KeyDown && event.key == Key.Menu -> {
-                    onRemove(); true
-                }
-                event.type == KeyEventType.KeyDown && center && event.nativeKeyEvent.repeatCount > 0 -> {
-                    if (!longPress) {
-                        longPress = true
-                        onRemove()
-                    }
-                    true
-                }
-                // The release after a long press must not also open the tile.
-                event.type == KeyEventType.KeyUp && center && longPress -> {
-                    longPress = false; true
-                }
-                else -> false
-            }
-        },
+        modifier = modifier,
         shape = RoundedCornerShape(Radii.lg),
         baseBorder = Color.White.copy(alpha = 0.06f),
         focusBorder = PAPER,

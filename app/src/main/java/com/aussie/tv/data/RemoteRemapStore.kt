@@ -40,6 +40,22 @@ data class KeyRemapRule(
         const val ACTION_MINIPLAYER = "aussie:miniplayer"
         const val PREFIX_APP = "app:"
 
+        /**
+         * Keys no rule may ever take: the ones the viewer steers every app with. The
+         * learner refuses them, and the key service passes them through even when a
+         * rule for one is already stored, so a bad rule can never strand the box.
+         */
+        val PROTECTED_KEYS: Set<Int> = setOf(
+            KeyEvent.KEYCODE_HOME, KeyEvent.KEYCODE_POWER, KeyEvent.KEYCODE_SLEEP,
+            KeyEvent.KEYCODE_SOFT_SLEEP, KeyEvent.KEYCODE_WAKEUP,
+            KeyEvent.KEYCODE_DPAD_UP, KeyEvent.KEYCODE_DPAD_DOWN,
+            KeyEvent.KEYCODE_DPAD_LEFT, KeyEvent.KEYCODE_DPAD_RIGHT,
+            KeyEvent.KEYCODE_DPAD_UP_LEFT, KeyEvent.KEYCODE_DPAD_UP_RIGHT,
+            KeyEvent.KEYCODE_DPAD_DOWN_LEFT, KeyEvent.KEYCODE_DPAD_DOWN_RIGHT,
+            KeyEvent.KEYCODE_DPAD_CENTER, KeyEvent.KEYCODE_ENTER, KeyEvent.KEYCODE_NUMPAD_ENTER,
+            KeyEvent.KEYCODE_BACK, KeyEvent.KEYCODE_ESCAPE,
+        )
+
         val BUILTIN_ACTIONS: List<Pair<String, String>> = listOf(
             ACTION_NONE to "Default (unchanged)",
             ACTION_HOME to "AUSSIE: Home",

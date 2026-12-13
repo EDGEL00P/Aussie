@@ -215,6 +215,12 @@ fun Hairline(modifier: Modifier = Modifier, color: Color = MaterialTheme.colorSc
 }
 
 /**
+ * How long OK must be held before [Focusable] treats the press as a long press.
+ * The same 500 ms the remote-key service uses for a remapped button's hold.
+ */
+const val LONG_PRESS_MS = 500L
+
+/**
  * A focusable 10-foot surface. Scale, focus ring and lift make focus readable
  * from a couch. Supports D-pad center, optional Menu / long-OK context actions,
  * soft UI click sounds, and air-mouse pointer hover focus.
@@ -235,6 +241,10 @@ fun Focusable(
 ) {
     var focused by remember { mutableStateOf(false) }
     var longKeyHandled by remember { mutableStateOf(false) }
+    // True while OK is held on this surface. The LaunchedEffect below is the hold
+    // clock: it starts with the press, and Compose cancels it with the release or
+    // when focus leaves, so nothing here needs cleaning up.
+    var okHeld by remember { mutableStateOf(false) }
     val interaction = remember { MutableInteractionSource() }
     val hoverFocus = remember { FocusRequester() }
     val context = LocalContext.current
@@ -260,6 +270,14 @@ fun Focusable(
     } else {
         background
     }
+    if (okHeld) LaunchedEffect(Unit) {
+        delay(LONG_PRESS_MS)
+        // The press outlived the clock: it is a long press, not a click.
+        longKeyHandled = true
+        UiFeedback.playClick(context, soundsOn)
+        onLongClick?.invoke()
+    }
+
     Box(
         modifier = modifier
             .focusRequester(hoverFocus)
@@ -272,20 +290,27 @@ fun Focusable(
                         val isOk = kc == android.view.KeyEvent.KEYCODE_DPAD_CENTER || kc == android.view.KeyEvent.KEYCODE_ENTER
                         when {
                             ev.type == KeyEventType.KeyDown && isMenu && ev.nativeKeyEvent.repeatCount == 0 -> {
+                                okHeld = false
                                 UiFeedback.playClick(context, soundsOn)
                                 onLongClick()
                                 true
                             }
-                            ev.type == KeyEventType.KeyDown && isOk && ev.nativeKeyEvent.repeatCount == 1 -> {
-                                longKeyHandled = true
-                                UiFeedback.playClick(context, soundsOn)
-                                onLongClick()
-                                true
-                            }
-                            ev.type == KeyEventType.KeyDown && isOk && ev.nativeKeyEvent.repeatCount > 1 -> true
-                            ev.type == KeyEventType.KeyUp && isOk && longKeyHandled -> {
+                            // A fresh press starts the hold clock and is passed on: the
+                            // release still carries the click. Repeat 0 is always a new
+                            // press, so a release that went to a dialog cannot jam the next one.
+                            ev.type == KeyEventType.KeyDown && isOk && ev.nativeKeyEvent.repeatCount == 0 -> {
                                 longKeyHandled = false
-                                true
+                                okHeld = true
+                                false
+                            }
+                            // The remote's own repeats of a held OK change nothing: the clock decides.
+                            ev.type == KeyEventType.KeyDown && isOk -> true
+                            // After a long press the release is swallowed, so it cannot also click.
+                            ev.type == KeyEventType.KeyUp && isOk -> {
+                                okHeld = false
+                                val held = longKeyHandled
+                                longKeyHandled = false
+                                held
                             }
                             else -> false
                         }
@@ -328,6 +353,9 @@ fun Focusable(
             .onFocusChanged {
                 val now = it.isFocused
                 if (now && !focused) UiFeedback.playFocusMove(context, soundsOn)
+                // Focus that leaves mid-press ends the press. The handled flag stays:
+                // it is what keeps a long press's release from also clicking.
+                if (!now) okHeld = false
                 focused = now
                 onFocus?.invoke(now)
             }

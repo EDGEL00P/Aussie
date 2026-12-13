@@ -294,7 +294,8 @@ private fun LearnKeyDialog(
                     if (ev.type == KeyEventType.KeyDown && ev.nativeKeyEvent.repeatCount == 0) {
                         val kc = ev.nativeKeyEvent.keyCode
                         val sc = ev.nativeKeyEvent.scanCode
-                        if (kc != android.view.KeyEvent.KEYCODE_BACK && kc != android.view.KeyEvent.KEYCODE_POWER) {
+                        // Steering keys are never learned: they keep navigating this dialog.
+                        if (kc !in KeyRemapRule.PROTECTED_KEYS) {
                             onCaptured(kc, sc)
                             true
                         } else {

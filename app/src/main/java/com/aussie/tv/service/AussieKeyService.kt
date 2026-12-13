@@ -72,14 +72,19 @@ class AussieKeyService : AccessibilityService() {
         if (learn != null) {
             if (event.action == KeyEvent.ACTION_DOWN && event.repeatCount == 0) {
                 val code = event.keyCode
-                // Keep Back and D-pad usable if the viewer cancels learning without mapping them.
-                if (code != KeyEvent.KEYCODE_BACK && code != KeyEvent.KEYCODE_POWER) {
+                // Back, OK and the arrows keep working while the learner listens, so the
+                // viewer can still change their mind. The learner dialog uses the same list.
+                if (code !in KeyRemapRule.PROTECTED_KEYS) {
                     learn(code, event.scanCode)
                     return true
                 }
             }
             return false
         }
+
+        // Navigation is never taken, whatever a stored rule says: a rule on OK or an
+        // arrow would be consumed in every app, and the box could not be steered back.
+        if (event.keyCode in KeyRemapRule.PROTECTED_KEYS) return false
 
         val rule = RemoteRemapStore.findRule(applicationContext, event.keyCode, event.scanCode)
             ?: return false
