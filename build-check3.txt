@@ -1,0 +1,146 @@
+> Task :app:preBuild UP-TO-DATE
+> Task :app:preDebugBuild UP-TO-DATE
+> Task :app:generateDebugBuildConfig UP-TO-DATE
+> Task :app:generateDebugResources UP-TO-DATE
+> Task :app:packageDebugResources UP-TO-DATE
+> Task :app:processDebugNavigationResources UP-TO-DATE
+> Task :app:parseDebugLocalResources UP-TO-DATE
+> Task :app:generateDebugRFile UP-TO-DATE
+
+e: file:///C:/dev/Aussie/app/src/main/java/com/aussie/tv/data/TmdbShelves.kt:136:46 'if' must have both main and 'else' branches when used as an expression.
+e: file:///C:/dev/Aussie/app/src/main/java/com/aussie/tv/data/TmdbShelves.kt:139:5 Unresolved reference 'private'.
+> Task :app:compileDebugKotlin
+e: file:///C:/dev/Aussie/app/src/main/java/com/aussie/tv/data/TmdbShelves.kt:139:13 Syntax error: Expecting ')'.
+e: file:///C:/dev/Aussie/app/src/main/java/com/aussie/tv/data/TmdbShelves.kt:139:17 Unresolved reference 'TV_GENRES' on receiver of type 'List<Shelf>'.
+e: file:///C:/dev/Aussie/app/src/main/java/com/aussie/tv/data/TmdbShelves.kt:139:27 Syntax error: Expecting an element.
+e: file:///C:/dev/Aussie/app/src/main/java/com/aussie/tv/data/TmdbShelves.kt:140:54 Syntax error: Expecting ')'.
+e: file:///C:/dev/Aussie/app/src/main/java/com/aussie/tv/data/TmdbShelves.kt:140:54 Syntax error: Unexpected tokens (use ';' to separate expressions on the same line).
+e: file:///C:/dev/Aussie/app/src/main/java/com/aussie/tv/data/TmdbShelves.kt:141:39 Syntax error: Unexpected tokens (use ';' to separate expressions on the same line).
+e: file:///C:/dev/Aussie/app/src/main/java/com/aussie/tv/data/TmdbShelves.kt:142:37 Syntax error: Unexpected tokens (use ';' to separate expressions on the same line).
+e: file:///C:/dev/Aussie/app/src/main/java/com/aussie/tv/data/TmdbShelves.kt:143:43 Syntax error: Unexpected tokens (use ';' to separate expressions on the same line).
+e: file:///C:/dev/Aussie/app/src/main/java/com/aussie/tv/data/TmdbShelves.kt:144:52 Syntax error: Unexpected tokens (use ';' to separate expressions on the same line).
+e: file:///C:/dev/Aussie/app/src/main/java/com/aussie/tv/data/TmdbShelves.kt:145:41 Syntax error: Unexpected tokens (use ';' to separate expressions on the same line).
+e: file:///C:/dev/Aussie/app/src/main/java/com/aussie/tv/data/TmdbShelves.kt:146:5 Syntax error: Expecting an element.
+e: file:///C:/dev/Aussie/app/src/main/java/com/aussie/tv/data/TmdbShelves.kt:148:5 Modifier 'private' is not applicable to 'local variable'.
+e: file:///C:/dev/Aussie/app/src/main/java/com/aussie/tv/data/TmdbShelves.kt:148:17 This variable must either have an explicit type or be initialized.
+e: file:///C:/dev/Aussie/app/src/main/java/com/aussie/tv/data/TmdbShelves.kt:148:26 Syntax error: Unexpected tokens (use ';' to separate expressions on the same line).
+e: file:///C:/dev/Aussie/app/src/main/java/com/aussie/tv/data/TmdbShelves.kt:165:104 Variable 'thisYear' must be initialized.
+e: file:///C:/dev/Aussie/app/src/main/java/com/aussie/tv/data/TmdbShelves.kt:176:5 Modifier 'private' is not applicable to 'local variable'.
+e: file:///C:/dev/Aussie/app/src/main/java/com/aussie/tv/data/TmdbShelves.kt:180:9 Unresolved reference 'private'.
+e: file:///C:/dev/Aussie/app/src/main/java/com/aussie/tv/data/TmdbShelves.kt:180:20 Syntax error: Expecting an element.
+e: file:///C:/dev/Aussie/app/src/main/java/com/aussie/tv/data/TmdbShelves.kt:184:9 Unresolved reference 'private'.
+e: file:///C:/dev/Aussie/app/src/main/java/com/aussie/tv/data/TmdbShelves.kt:187:5 Cannot infer type for type parameter 'R'. Specify it explicitly.
+e: file:///C:/dev/Aussie/app/src/main/java/com/aussie/tv/data/TmdbShelves.kt:187:5 Function invocation 'suspend(...)' expected.
+e: file:///C:/dev/Aussie/app/src/main/java/com/aussie/tv/data/TmdbShelves.kt:187:5 'suspend' function can only be called in the form of a modifier of a lambda: suspend { ... }.
+e: file:///C:/dev/Aussie/app/src/main/java/com/aussie/tv/data/TmdbShelves.kt:187:5 No value passed for parameter 'block'.
+e: file:///C:/dev/Aussie/app/src/main/java/com/aussie/tv/data/TmdbShelves.kt:187:12 Syntax error: Unexpected tokens (use ';' to separate expressions on the same line).
+e: file:///C:/dev/Aussie/app/src/main/java/com/aussie/tv/data/TmdbShelves.kt:189:25 Suspend function 'suspend fun page(shelf: Shelf, page: Int): List<TmdbCard>' can only be called from a coroutine or another suspend function.
+e: file:///C:/dev/Aussie/app/src/main/java/com/aussie/tv/data/TmdbShelves.kt:196:20 Unresolved reference 'usesTmdb'.
+e: file:///C:/dev/Aussie/app/src/main/java/com/aussie/tv/data/TmdbShelves.kt:199:22 Cannot infer type for type parameter 'T'. Specify it explicitly.
+e: file:///C:/dev/Aussie/app/src/main/java/com/aussie/tv/data/TmdbShelves.kt:199:22 Suspend function 'suspend fun <T> withContext(context: CoroutineContext, block: suspend CoroutineScope.() -> T): T' can only be called from a coroutine or another suspend function.
+e: file:///C:/dev/Aussie/app/src/main/java/com/aussie/tv/data/TmdbShelves.kt:206:40 Unresolved reference 'parse'.
+e: file:///C:/dev/Aussie/app/src/main/java/com/aussie/tv/data/TmdbShelves.kt:210:21 Unresolved reference 'noteFailure'.
+e: file:///C:/dev/Aussie/app/src/main/java/com/aussie/tv/data/TmdbShelves.kt:214:17 Unresolved reference 'cinemetaPage'.
+e: file:///C:/dev/Aussie/app/src/main/java/com/aussie/tv/data/TmdbShelves.kt:214:43 Cannot infer type for type parameter 'T'. Specify it explicitly.
+e: file:///C:/dev/Aussie/app/src/main/java/com/aussie/tv/data/TmdbShelves.kt:214:48 Cannot infer type for type parameter 'T'. Specify it explicitly.
+e: file:///C:/dev/Aussie/app/src/main/java/com/aussie/tv/data/TmdbShelves.kt:231:5 Modifier 'private' is not applicable to 'local variable'.
+e: file:///C:/dev/Aussie/app/src/main/java/com/aussie/tv/data/TmdbShelves.kt:236:34 Unresolved reference 'usesTmdb'.
+e: file:///C:/dev/Aussie/app/src/main/java/com/aussie/tv/data/TmdbShelves.kt:236:94 Unresolved reference 'cinemetaFull'.
+e: file:///C:/dev/Aussie/app/src/main/java/com/aussie/tv/data/TmdbShelves.kt:248:17 Unresolved reference 'noteFailure'.
+e: file:///C:/dev/Aussie/app/src/main/java/com/aussie/tv/data/TmdbShelves.kt:249:61 Unresolved reference 'cinemetaFull'.
+e: file:///C:/dev/Aussie/app/src/main/java/com/aussie/tv/data/TmdbShelves.kt:262:26 Unresolved reference 'names'.
+e: file:///C:/dev/Aussie/app/src/main/java/com/aussie/tv/data/TmdbShelves.kt:264:24 Unresolved reference 'people'.
+e: file:///C:/dev/Aussie/app/src/main/java/com/aussie/tv/data/TmdbShelves.kt:265:30 Unresolved reference 'peopleRefs'.
+e: file:///C:/dev/Aussie/app/src/main/java/com/aussie/tv/data/TmdbShelves.kt:266:28 Unresolved reference 'crewNames'.
+e: file:///C:/dev/Aussie/app/src/main/java/com/aussie/tv/data/TmdbShelves.kt:267:27 Unresolved reference 'pickTrailer'.
+e: file:///C:/dev/Aussie/app/src/main/java/com/aussie/tv/data/TmdbShelves.kt:268:27 Unresolved reference 'seasonNumbers'.
+e: file:///C:/dev/Aussie/app/src/main/java/com/aussie/tv/data/TmdbShelves.kt:269:24 Unresolved reference 'pickLogo'.
+e: file:///C:/dev/Aussie/app/src/main/java/com/aussie/tv/data/TmdbShelves.kt:270:33 Unresolved reference 'pickCertification'.
+e: file:///C:/dev/Aussie/app/src/main/java/com/aussie/tv/data/TmdbShelves.kt:296:5 Modifier 'private' is not applicable to 'local function'.
+e: file:///C:/dev/Aussie/app/src/main/java/com/aussie/tv/data/TmdbShelves.kt:298:5 Modifier 'private' is not applicable to 'local function'.
+e: file:///C:/dev/Aussie/app/src/main/java/com/aussie/tv/data/TmdbShelves.kt:308:5 Modifier 'private' is not applicable to 'local function'.
+e: file:///C:/dev/Aussie/app/src/main/java/com/aussie/tv/data/TmdbShelves.kt:327:5 Modifier 'private' is not applicable to 'local function'.
+e: file:///C:/dev/Aussie/app/src/main/java/com/aussie/tv/data/TmdbShelves.kt:332:5 Modifier 'private' is not applicable to 'local function'.
+e: file:///C:/dev/Aussie/app/src/main/java/com/aussie/tv/data/TmdbShelves.kt:337:5 Modifier 'private' is not applicable to 'local function'.
+e: file:///C:/dev/Aussie/app/src/main/java/com/aussie/tv/data/TmdbShelves.kt:353:5 Modifier 'private' is not applicable to 'local function'.
+e: file:///C:/dev/Aussie/app/src/main/java/com/aussie/tv/data/TmdbShelves.kt:356:46 'break' and 'continue' are only allowed inside loops.
+e: file:///C:/dev/Aussie/app/src/main/java/com/aussie/tv/data/TmdbShelves.kt:362:5 Modifier 'private' is not applicable to 'local function'.
+e: file:///C:/dev/Aussie/app/src/main/java/com/aussie/tv/data/TmdbShelves.kt:376:5 Modifier 'private' is not applicable to 'local function'.
+e: file:///C:/dev/Aussie/app/src/main/java/com/aussie/tv/data/TmdbShelves.kt:383:5 Modifier 'private' is not applicable to 'local function'.
+e: file:///C:/dev/Aussie/app/src/main/java/com/aussie/tv/data/TmdbShelves.kt:393:5 Modifier 'private' is not applicable to 'local function'.
+e: file:///C:/dev/Aussie/app/src/main/java/com/aussie/tv/data/TmdbShelves.kt:414:5 Modifier 'private' is not applicable to 'local function'.
+e: file:///C:/dev/Aussie/app/src/main/java/com/aussie/tv/data/TmdbShelves.kt:451:5 Modifier 'private' is not applicable to 'local function'.
+e: file:///C:/dev/Aussie/app/src/main/java/com/aussie/tv/data/TmdbShelves.kt:467:26 Unresolved reference 'parseRuntime'.
+e: file:///C:/dev/Aussie/app/src/main/java/com/aussie/tv/data/TmdbShelves.kt:476:5 Modifier 'private' is not applicable to 'local function'.
+e: file:///C:/dev/Aussie/app/src/main/java/com/aussie/tv/data/TmdbShelves.kt:597:2 Syntax error: Missing '}.
+e: file:///C:/dev/Aussie/app/src/main/java/com/aussie/tv/ui/CinemaScreen.kt:46:27 Unresolved reference 'PlaylistMatch'.
+e: file:///C:/dev/Aussie/app/src/main/java/com/aussie/tv/ui/CinemaScreen.kt:188:28 Unresolved reference 'movie'.
+e: file:///C:/dev/Aussie/app/src/main/java/com/aussie/tv/ui/CinemaScreen.kt:191:23 Candidate 'fun Channel.toMovieRequest(detail: MovieDetail? = ...): PlayRequest' is inapplicable because of a receiver type mismatch.
+e: file:///C:/dev/Aussie/app/src/main/java/com/aussie/tv/ui/CinemaScreen.kt:213:31 Unresolved reference 'show'.
+e: file:///C:/dev/Aussie/app/src/main/java/com/aussie/tv/ui/CinemaScreen.kt:214:31 Cannot infer type for type parameter 'T'. Specify it explicitly.
+e: file:///C:/dev/Aussie/app/src/main/java/com/aussie/tv/ui/CinemaScreen.kt:214:31 Cannot infer type for type parameter 'R'. Specify it explicitly.
+e: file:///C:/dev/Aussie/app/src/main/java/com/aussie/tv/ui/CinemaScreen.kt:214:35 Cannot infer type for type parameter 'T'. Specify it explicitly.
+e: file:///C:/dev/Aussie/app/src/main/java/com/aussie/tv/ui/CinemaScreen.kt:215:30 Unresolved reference 'allEpisodes'.
+e: file:///C:/dev/Aussie/app/src/main/java/com/aussie/tv/ui/CinemaScreen.kt:216:44 Unresolved reference 'season' on receiver of type 'Char'.
+e: file:///C:/dev/Aussie/app/src/main/java/com/aussie/tv/ui/CinemaScreen.kt:216:75 Unresolved reference 'episode' on receiver of type 'Char'.
+e: file:///C:/dev/Aussie/app/src/main/java/com/aussie/tv/ui/CinemaScreen.kt:218:67 Unresolved reference 'show' on receiver of type 'Any'.
+e: file:///C:/dev/Aussie/app/src/main/java/com/aussie/tv/ui/CinemaScreen.kt:227:72 Cannot infer type for type parameter 'R'. Specify it explicitly.
+e: file:///C:/dev/Aussie/app/src/main/java/com/aussie/tv/ui/CinemaScreen.kt:227:78 Inapplicable candidate(s): fun request(e: SeriesEpisode): PlayRequest
+e: file:///C:/dev/Aussie/app/src/main/java/com/aussie/tv/ui/CinemaScreen.kt:228:36 Argument type mismatch: actual type is 'Char', but 'SeriesEpisode' was expected.
+e: file:///C:/dev/Aussie/app/src/main/java/com/aussie/tv/ui/CinemaScreen.kt:472:16 Unresolved reference 'PlaylistMatch'.
+e: file:///C:/dev/Aussie/app/src/main/java/com/aussie/tv/ui/CinemaScreen.kt:482:63 Unresolved reference 'PlaylistMatch'.
+e: file:///C:/dev/Aussie/app/src/main/java/com/aussie/tv/ui/CinemaScreen.kt:485:76 Unresolved reference 'PlaylistMatch'.
+e: file:///C:/dev/Aussie/app/src/main/java/com/aussie/tv/ui/OnDemandHome.kt:50:27 Unresolved reference 'PlaylistMatch'.
+e: file:///C:/dev/Aussie/app/src/main/java/com/aussie/tv/ui/OnDemandHome.kt:108:12 Unresolved reference 'PlaylistMatch'.
+e: file:///C:/dev/Aussie/app/src/main/java/com/aussie/tv/ui/OnDemandHome.kt:127:35 Unresolved reference 'rejectedKey'.
+e: file:///C:/dev/Aussie/app/src/main/java/com/aussie/tv/ui/OnDemandHome.kt:127:70 Unresolved reference 'rejectedKey'.
+e: file:///C:/dev/Aussie/app/src/main/java/com/aussie/tv/ui/OnDemandHome.kt:128:33 Unresolved reference 'lastError'.
+e: file:///C:/dev/Aussie/app/src/main/java/com/aussie/tv/ui/OnDemandHome.kt:154:15 Unresolved reference 'show' on receiver of type 'Any'.
+e: file:///C:/dev/Aussie/app/src/main/java/com/aussie/tv/ui/OnDemandHome.kt:156:15 Unresolved reference 'movie' on receiver of type 'Any'.
+e: file:///C:/dev/Aussie/app/src/main/java/com/aussie/tv/ui/OnDemandHome.kt:217:75 Argument type mismatch: actual type is 'Any', but 'String' was expected.
+e: file:///C:/dev/Aussie/app/src/main/java/com/aussie/tv/ui/OnDemandHome.kt:518:35 Cannot infer type for type parameter 'R'. Specify it explicitly.
+e: file:///C:/dev/Aussie/app/src/main/java/com/aussie/tv/ui/OnDemandHome.kt:519:17 Cannot infer type for type parameter 'T'. Specify it explicitly.
+e: file:///C:/dev/Aussie/app/src/main/java/com/aussie/tv/ui/OnDemandHome.kt:519:39 Unresolved reference 'page'.
+e: file:///C:/dev/Aussie/app/src/main/java/com/aussie/tv/ui/OnDemandHome.kt:519:77 Cannot infer type for type parameter 'R'. Specify it explicitly.
+e: file:///C:/dev/Aussie/app/src/main/java/com/aussie/tv/ui/OnDemandHome.kt:519:77 Cannot infer type for type parameter 'T'. Specify it explicitly.
+e: file:///C:/dev/Aussie/app/src/main/java/com/aussie/tv/ui/OnDemandHome.kt:519:90 Cannot infer type for type parameter 'T'. Specify it explicitly.
+e: file:///C:/dev/Aussie/app/src/main/java/com/aussie/tv/ui/OnDemandHome.kt:654:12 Unresolved reference 'PlaylistMatch'.
+e: file:///C:/dev/Aussie/app/src/main/java/com/aussie/tv/ui/OnDemandHome.kt:667:9 Cannot infer type for type parameter 'T'. Specify it explicitly.
+e: file:///C:/dev/Aussie/app/src/main/java/com/aussie/tv/ui/OnDemandHome.kt:667:31 Unresolved reference 'full'.
+e: file:///C:/dev/Aussie/app/src/main/java/com/aussie/tv/ui/OnDemandHome.kt:668:14 Cannot infer type for type parameter 'T'. Specify it explicitly.
+e: file:///C:/dev/Aussie/app/src/main/java/com/aussie/tv/ui/OnDemandHome.kt:668:24 Cannot infer type for type parameter 'T'. Specify it explicitly.
+e: file:///C:/dev/Aussie/app/src/main/java/com/aussie/tv/ui/OnDemandHome.kt:669:14 Cannot infer type for type parameter 'T'. Specify it explicitly.
+e: file:///C:/dev/Aussie/app/src/main/java/com/aussie/tv/ui/OnDemandHome.kt:683:20 Cannot infer type for type parameter 'T'. Specify it explicitly.
+e: file:///C:/dev/Aussie/app/src/main/java/com/aussie/tv/ui/OnDemandHome.kt:683:42 Unresolved reference 'season'.
+e: file:///C:/dev/Aussie/app/src/main/java/com/aussie/tv/ui/OnDemandHome.kt:687:68 Unresolved reference 'show' on receiver of type 'Any'.
+e: file:///C:/dev/Aussie/app/src/main/java/com/aussie/tv/ui/OnDemandHome.kt:688:16 Unresolved reference 'movie' on receiver of type 'Any'.
+e: file:///C:/dev/Aussie/app/src/main/java/com/aussie/tv/ui/OnDemandHome.kt:795:64 Cannot infer type for type parameter 'T'. Specify it explicitly.
+e: file:///C:/dev/Aussie/app/src/main/java/com/aussie/tv/ui/OnDemandHome.kt:795:64 Function invocation 'attempt(...)' expected.
+e: file:///C:/dev/Aussie/app/src/main/java/com/aussie/tv/ui/OnDemandHome.kt:795:64 Suspend function 'suspend fun <T> attempt(crossinline block: suspend () -> T): Result<T>' can only be called from a coroutine or another suspend function.
+e: file:///C:/dev/Aussie/app/src/main/java/com/aussie/tv/ui/OnDemandHome.kt:795:64 No value passed for parameter 'block'.
+e: file:///C:/dev/Aussie/app/src/main/java/com/aussie/tv/ui/OnDemandHome.kt:795:64 Variable expected.
+e: file:///C:/dev/Aussie/app/src/main/java/com/aussie/tv/ui/OnDemandHome.kt:795:71 Unresolved reference 'inc' for operator '++'.
+e: file:///C:/dev/Aussie/app/src/main/java/com/aussie/tv/ui/Tiles.kt:150:50 Unresolved reference 'Live'.
+
+> Task :app:compileDebugKotlin FAILED
+
+[Incubating] Problems report is available at: file:///C:/dev/Aussie/build/reports/problems/problems-report.html
+
+FAILURE: Build failed with an exception.
+
+* What went wrong:
+Execution failed for task ':app:compileDebugKotlin' (registered by plugin 'com.android.internal.application').
+> A failure occurred while executing org.jetbrains.kotlin.compilerRunner.btapi.BuildToolsApiCompilationWork
+   > Kotlin compiler: INVALID_IF_AS_EXPRESSION
+       Kotlin compiler error
+         'if' must have both main and 'else' branches when used as an expression.
+         Location: C:/dev/Aussie/app/src/main/java/com/aussie/tv/data/TmdbShelves.kt line 136
+
+* Try:
+> Run with --stacktrace option to get the stack trace.
+> Run with --info or --debug option to get more log output.
+> Run with --scan to get full insights from a Build Scan (powered by Develocity).
+> Get more help at https://help.gradle.org.
+
+BUILD FAILED in 38s
+7 actionable tasks: 1 executed, 6 up-to-date

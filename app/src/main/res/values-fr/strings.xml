@@ -1,0 +1,90 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">AUSSIE</string>
+    <string name="tagline">The Underworld</string>
+
+    <string name="tab_home">Accueil</string>
+    <string name="tab_live">TV en direct</string>
+    <string name="tab_sports">Sports</string>
+    <string name="tab_cinema">À la demande</string>
+    <string name="tab_broadcast">YouTube</string>
+    <string name="tab_apps">Applis</string>
+    <string name="tab_options">Paramètres</string>
+    <string name="tab_more">Plus</string>
+    <string name="tab_more_title">Autres onglets</string>
+
+    <string name="action_back">Retour</string>
+    <string name="action_save">Enregistrer</string>
+    <string name="action_cancel">Annuler</string>
+    <string name="action_close">Fermer</string>
+    <string name="action_open">Ouvrir</string>
+    <string name="action_refresh">Actualiser</string>
+    <string name="action_remove">Retirer</string>
+    <string name="action_play">Lire</string>
+    <string name="action_pause">Pause</string>
+    <string name="action_stop">Arrêter</string>
+    <string name="action_resume">Reprendre</string>
+    <string name="action_search_apps">Rechercher des applis</string>
+    <string name="action_clear_search">Effacer la recherche</string>
+
+    <string name="apps_pane_apps">Applis</string>
+    <string name="apps_pane_weather">Météo</string>
+    <string name="apps_section_title">Vos applis</string>
+    <string name="apps_pinned_row">Applis épinglées</string>
+    <string name="apps_new_folder">Nouveau dossier</string>
+    <string name="apps_show_hidden">Masquées</string>
+    <string name="apps_folder_hint">Maintenez OK ou appuyez sur Menu sur une tuile pour les options</string>
+    <string name="tile_pin_home">Épingler à l\'accueil</string>
+    <string name="tile_unpin_home">Retirer de l\'accueil</string>
+    <string name="tile_rename">Renommer</string>
+    <string name="tile_reset_name">Réinitialiser le nom</string>
+    <string name="tile_move_left">Déplacer à gauche</string>
+    <string name="tile_move_right">Déplacer à droite</string>
+    <string name="tile_add_to_folder">Ajouter au dossier</string>
+    <string name="tile_remove_from_folder">Retirer du dossier</string>
+    <string name="tile_hide">Masquer l\'appli</string>
+    <string name="tile_unhide">Afficher l\'appli</string>
+    <string name="tile_app_info">Infos sur l\'appli</string>
+    <string name="folder_add_apps">Ajouter des applis</string>
+    <string name="folder_dissolve">Dissoudre le dossier</string>
+    <string name="folder_empty">Ce dossier ne contient encore aucune appli.</string>
+
+    <string name="mini_player_title">En cours</string>
+    <string name="mini_player_fullscreen">Plein écran</string>
+    <string name="mini_player_minimize">Arrière-plan</string>
+    <string name="mini_player_empty">Aucune lecture en cours.</string>
+
+    <string name="recents_title">Applis récentes</string>
+    <string name="recents_subtitle_system">Applis récentes du système via Accès aux données d\'utilisation.</string>
+    <string name="recents_subtitle_local">Applis ouvertes via AUSSIE (activez l\'accès d\'utilisation pour tout voir).</string>
+    <string name="recents_grant_usage">Accès utilisation</string>
+    <string name="recents_empty_title">Aucune appli récente</string>
+    <string name="recents_empty_body">Les applis ouvertes apparaîtront ici pour basculer rapidement.</string>
+    <string name="recents_hint">OK pour ouvrir, ou Menu / Maintenir OK pour fermer.</string>
+    <string name="recents_close_bg">Fermer en arrière-plan</string>
+
+    <string name="key_service_description">Intercepte uniquement les touches configurées dans les paramètres AUSSIE.</string>
+    <string name="remote_mapper_title">Touches de télécommande</string>
+    <string name="remote_service_on">Le service d\'accessibilité est activé.</string>
+    <string name="remote_service_off">Activez le service de touches AUSSIE dans Accessibilité pour les raccourcis globaux.</string>
+    <string name="remote_open_accessibility">Accessibilité</string>
+    <string name="remote_learn_button">Apprendre une touche</string>
+    <string name="remote_empty_title">Aucune touche mappée</string>
+    <string name="remote_empty_body">Choisissez Apprendre une touche puis appuyez sur un bouton de votre télécommande.</string>
+    <string name="remote_choose_action">Choisir une action</string>
+    <string name="remote_learn_prompt_title">Appuyez sur une touche</string>
+    <string name="remote_learn_prompt_body">Appuyez sur le bouton physique à reconfigurer. Retour pour annuler.</string>
+
+    <string name="dream_label">AUSSIE Ambiance</string>
+    <string name="screensaver_start">Lancer l\'économiseur d\'écran</string>
+    <string name="screensaver_system">Paramètres de l\'économiseur système</string>
+
+    <string name="settings_general">Général</string>
+    <string name="settings_profiles">Profils</string>
+    <string name="settings_livetv">TV en direct</string>
+    <string name="settings_streaming">Streaming</string>
+    <string name="settings_accounts">Comptes</string>
+    <string name="settings_playback">Lecture</string>
+    <string name="settings_appearance">Apparence</string>
+    <string name="settings_network">Réseau</string>
+</resources>

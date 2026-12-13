@@ -1,0 +1,90 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">AUSSIE</string>
+    <string name="tagline">The Underworld</string>
+
+    <string name="tab_home">ホーム</string>
+    <string name="tab_live">ライブTV</string>
+    <string name="tab_sports">スポーツ</string>
+    <string name="tab_cinema">オンデマンド</string>
+    <string name="tab_broadcast">YouTube</string>
+    <string name="tab_apps">アプリ</string>
+    <string name="tab_options">設定</string>
+    <string name="tab_more">その他</string>
+    <string name="tab_more_title">その他のタブ</string>
+
+    <string name="action_back">戻る</string>
+    <string name="action_save">保存</string>
+    <string name="action_cancel">キャンセル</string>
+    <string name="action_close">閉じる</string>
+    <string name="action_open">開く</string>
+    <string name="action_refresh">更新</string>
+    <string name="action_remove">削除</string>
+    <string name="action_play">再生</string>
+    <string name="action_pause">一時停止</string>
+    <string name="action_stop">停止</string>
+    <string name="action_resume">再開</string>
+    <string name="action_search_apps">アプリを検索</string>
+    <string name="action_clear_search">検索をクリア</string>
+
+    <string name="apps_pane_apps">アプリ</string>
+    <string name="apps_pane_weather">天気</string>
+    <string name="apps_section_title">アプリ一覧</string>
+    <string name="apps_pinned_row">ピン留めしたアプリ</string>
+    <string name="apps_new_folder">新しいフォルダ</string>
+    <string name="apps_show_hidden">非表示</string>
+    <string name="apps_folder_hint">タイルで決定を長押しまたはメニューキーでオプション表示</string>
+    <string name="tile_pin_home">ホームにピン留め</string>
+    <string name="tile_unpin_home">ホームから外す</string>
+    <string name="tile_rename">名前を変更</string>
+    <string name="tile_reset_name">名前をリセット</string>
+    <string name="tile_move_left">左へ移動</string>
+    <string name="tile_move_right">右へ移動</string>
+    <string name="tile_add_to_folder">フォルダに追加</string>
+    <string name="tile_remove_from_folder">フォルダから削除</string>
+    <string name="tile_hide">アプリを非表示</string>
+    <string name="tile_unhide">アプリを表示</string>
+    <string name="tile_app_info">アプリ情報</string>
+    <string name="folder_add_apps">アプリを追加</string>
+    <string name="folder_dissolve">フォルダを解除</string>
+    <string name="folder_empty">このフォルダにはまだアプリがありません。</string>
+
+    <string name="mini_player_title">再生中</string>
+    <string name="mini_player_fullscreen">全画面</string>
+    <string name="mini_player_minimize">バックグラウンド</string>
+    <string name="mini_player_empty">現在再生中のメディアはありません。</string>
+
+    <string name="recents_title">最近使ったアプリ</string>
+    <string name="recents_subtitle_system">使用状況へのアクセスによるシステム全体の履歴。</string>
+    <string name="recents_subtitle_local">AUSSIEから開いたアプリ（使用状況アクセス許可で全体表示）。</string>
+    <string name="recents_grant_usage">使用状況アクセス</string>
+    <string name="recents_empty_title">最近のアプリはありません</string>
+    <string name="recents_empty_body">開いたアプリがここに表示され、素早く切り替えられます。</string>
+    <string name="recents_hint">決定で切り替え、メニューまたは決定長押しで閉じる。</string>
+    <string name="recents_close_bg">バックグラウンドを終了</string>
+
+    <string name="key_service_description">AUSSIE設定で割り当てたリモコンボタンのみを処理します。</string>
+    <string name="remote_mapper_title">リモコンボタン設定</string>
+    <string name="remote_service_on">ユーザー補助キーサービスは有効です。</string>
+    <string name="remote_service_off">グローバルショートカットにはユーザー補助でAUSSIEキーサービスを有効にしてください。</string>
+    <string name="remote_open_accessibility">ユーザー補助</string>
+    <string name="remote_learn_button">ボタンを学習</string>
+    <string name="remote_empty_title">割り当てられたボタンはありません</string>
+    <string name="remote_empty_body">「ボタンを学習」を選んでリモコンのボタンを押すと動作を割り当てられます。</string>
+    <string name="remote_choose_action">動作を選択</string>
+    <string name="remote_learn_prompt_title">リモコンのボタンを押してください</string>
+    <string name="remote_learn_prompt_body">割り当てたいボタンを押してください。戻るキーでキャンセルします。</string>
+
+    <string name="dream_label">AUSSIE アンビエント</string>
+    <string name="screensaver_start">スクリーンセーバーを開始</string>
+    <string name="screensaver_system">システムのスクリーンセーバー設定</string>
+
+    <string name="settings_general">一般</string>
+    <string name="settings_profiles">プロフィール</string>
+    <string name="settings_livetv">ライブTV</string>
+    <string name="settings_streaming">ストリーミング</string>
+    <string name="settings_accounts">アカウント</string>
+    <string name="settings_playback">再生</string>
+    <string name="settings_appearance">外観</string>
+    <string name="settings_network">ネットワーク</string>
+</resources>

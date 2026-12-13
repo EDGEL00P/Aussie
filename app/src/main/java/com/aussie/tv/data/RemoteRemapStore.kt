@@ -1,0 +1,197 @@
+package com.aussie.tv.data
+
+import android.content.Context
+import android.view.KeyEvent
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import org.json.JSONArray
+import org.json.JSONObject
+
+data class KeyRemapRule(
+    val keyCode: Int,
+    val scanCode: Int = 0,
+    val keyName: String = "",
+    val tapAction: String = ACTION_NONE,
+    val doubleTapAction: String = ACTION_NONE,
+    val holdAction: String = ACTION_NONE,
+) {
+    val hasAnyAction: Boolean
+        get() = tapAction != ACTION_NONE || doubleTapAction != ACTION_NONE || holdAction != ACTION_NONE
+
+    fun matches(eventKeyCode: Int, eventScanCode: Int): Boolean {
+        if (keyCode > 0 && eventKeyCode == keyCode) return true
+        if (keyCode <= 0 && scanCode > 0 && eventScanCode == scanCode) return true
+        return false
+    }
+
+    companion object {
+        const val ACTION_NONE = "none"
+        const val ACTION_HOME = "aussie:home"
+        const val ACTION_LIVE = "aussie:live"
+        const val ACTION_SPORTS = "aussie:sports"
+        const val ACTION_CINEMA = "aussie:cinema"
+        const val ACTION_YOUTUBE = "aussie:youtube"
+        const val ACTION_APPS = "aussie:apps"
+        const val ACTION_WEATHER = "aussie:weather"
+        const val ACTION_OPTIONS = "aussie:options"
+        const val ACTION_SEARCH = "aussie:search"
+        const val ACTION_RECENTS = "aussie:recents"
+        const val ACTION_SCREENSAVER = "aussie:screensaver"
+        const val ACTION_MINIPLAYER = "aussie:miniplayer"
+        const val PREFIX_APP = "app:"
+
+        val BUILTIN_ACTIONS: List<Pair<String, String>> = listOf(
+            ACTION_NONE to "Default (unchanged)",
+            ACTION_HOME to "AUSSIE: Home",
+            ACTION_LIVE to "AUSSIE: Live TV",
+            ACTION_SPORTS to "AUSSIE: Sports",
+            ACTION_CINEMA to "AUSSIE: On Demand",
+            ACTION_YOUTUBE to "AUSSIE: YouTube",
+            ACTION_APPS to "AUSSIE: Apps",
+            ACTION_WEATHER to "AUSSIE: Weather",
+            ACTION_OPTIONS to "AUSSIE: Settings",
+            ACTION_SEARCH to "AUSSIE: Universal Search",
+            ACTION_RECENTS to "AUSSIE: Recents Switcher",
+            ACTION_SCREENSAVER to "AUSSIE: Start Screensaver",
+            ACTION_MINIPLAYER to "AUSSIE: Media Mini-Player",
+        )
+
+        fun actionLabel(action: String, apps: List<AppEntry> = emptyList()): String {
+            BUILTIN_ACTIONS.firstOrNull { it.first == action }?.let { return it.second }
+            if (action.startsWith(PREFIX_APP)) {
+                val pkg = action.removePrefix(PREFIX_APP)
+                val name = apps.firstOrNull { it.packageName == pkg }?.label ?: pkg
+                return "App: $name"
+            }
+            return action
+        }
+
+        fun friendlyKeyName(keyCode: Int, scanCode: Int = 0): String {
+            if (keyCode > 0) {
+                val raw = KeyEvent.keyCodeToString(keyCode).removePrefix("KEYCODE_")
+                if (raw.isNotBlank() && !raw.all { it.isDigit() }) {
+                    return raw.replace('_', ' ')
+                }
+                return "Key $keyCode"
+            }
+            return if (scanCode > 0) "Scan $scanCode" else "Unknown key"
+        }
+    }
+}
+
+/** Pure JSON codec and rule-list ops for [KeyRemapRule]. */
+object RemoteRemapCodec {
+
+    fun toJson(rules: List<KeyRemapRule>): String {
+        val arr = JSONArray()
+        for (r in rules) {
+            if (!r.hasAnyAction) continue
+            val obj = JSONObject()
+            obj.put("keyCode", r.keyCode)
+            obj.put("scanCode", r.scanCode)
+            obj.put("keyName", r.keyName)
+            obj.put("tap", r.tapAction)
+            obj.put("double", r.doubleTapAction)
+            obj.put("hold", r.holdAction)
+            arr.put(obj)
+        }
+        return arr.toString()
+    }
+
+    fun fromJson(raw: String?): List<KeyRemapRule> {
+        if (raw.isNullOrBlank()) return emptyList()
+        return runCatching {
+            val arr = JSONArray(raw)
+            val out = ArrayList<KeyRemapRule>(arr.length())
+            for (i in 0 until arr.length()) {
+                val obj = arr.optJSONObject(i) ?: continue
+                val kc = obj.optInt("keyCode", 0)
+                val sc = obj.optInt("scanCode", 0)
+                if (kc <= 0 && sc <= 0) continue
+                val rule = KeyRemapRule(
+                    keyCode = kc,
+                    scanCode = sc,
+                    keyName = obj.optString("keyName").ifBlank { KeyRemapRule.friendlyKeyName(kc, sc) },
+                    tapAction = obj.optString("tap", KeyRemapRule.ACTION_NONE),
+                    doubleTapAction = obj.optString("double", KeyRemapRule.ACTION_NONE),
+                    holdAction = obj.optString("hold", KeyRemapRule.ACTION_NONE),
+                )
+                if (rule.hasAnyAction) out.add(rule)
+            }
+            out
+        }.getOrDefault(emptyList())
+    }
+
+    fun upsert(rules: List<KeyRemapRule>, rule: KeyRemapRule): List<KeyRemapRule> {
+        val filtered = rules.filterNot {
+            (rule.keyCode > 0 && it.keyCode == rule.keyCode) ||
+                (rule.keyCode <= 0 && rule.scanCode > 0 && it.scanCode == rule.scanCode)
+        }
+        return if (rule.hasAnyAction) filtered + rule else filtered
+    }
+
+    fun remove(rules: List<KeyRemapRule>, keyCode: Int, scanCode: Int): List<KeyRemapRule> =
+        rules.filterNot {
+            (keyCode > 0 && it.keyCode == keyCode) ||
+                (keyCode <= 0 && scanCode > 0 && it.scanCode == scanCode)
+        }
+}
+
+/**
+ * Persistent remote-key remap rules shared between the UI and [com.aussie.tv.service.AussieKeyService].
+ */
+object RemoteRemapStore {
+
+    const val ACTION_REMOTE_COMMAND = "com.aussie.tv.ACTION_REMOTE_COMMAND"
+    const val EXTRA_COMMAND = "command"
+
+    private const val PREF_FILE = "aussie_remote_remap"
+    private const val KEY_RULES = "rules_json"
+
+    private val _rules = MutableStateFlow<List<KeyRemapRule>>(emptyList())
+    val rules: StateFlow<List<KeyRemapRule>> = _rules
+
+    /** Non-null while the in-app Button Learner dialog is waiting for a remote key press. */
+    @Volatile
+    var learnCallback: ((keyCode: Int, scanCode: Int) -> Unit)? = null
+
+    @Volatile
+    private var loaded = false
+
+    fun ensureLoaded(context: Context): List<KeyRemapRule> {
+        if (!loaded) {
+            synchronized(this) {
+                if (!loaded) {
+                    val raw = context.applicationContext
+                        .getSharedPreferences(PREF_FILE, Context.MODE_PRIVATE)
+                        .getString(KEY_RULES, null)
+                    _rules.value = RemoteRemapCodec.fromJson(raw)
+                    loaded = true
+                }
+            }
+        }
+        return _rules.value
+    }
+
+    @Synchronized
+    fun save(context: Context, next: List<KeyRemapRule>) {
+        loaded = true
+        _rules.value = next
+        context.applicationContext
+            .getSharedPreferences(PREF_FILE, Context.MODE_PRIVATE)
+            .edit()
+            .putString(KEY_RULES, RemoteRemapCodec.toJson(next))
+            .apply()
+    }
+
+    fun upsert(context: Context, rule: KeyRemapRule) {
+        save(context, RemoteRemapCodec.upsert(ensureLoaded(context), rule))
+    }
+
+    fun remove(context: Context, keyCode: Int, scanCode: Int = 0) {
+        save(context, RemoteRemapCodec.remove(ensureLoaded(context), keyCode, scanCode))
+    }
+
+    fun findRule(context: Context, keyCode: Int, scanCode: Int): KeyRemapRule? =
+        ensureLoaded(context).firstOrNull { it.matches(keyCode, scanCode) }
+}

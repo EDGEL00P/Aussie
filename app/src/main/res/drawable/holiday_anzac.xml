@@ -1,0 +1,70 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Remembrance poppy for Anzac Day. Original artwork, drawn to sit beside the
+     Fluent Emoji 3D holiday icons: soft radial shading, black centre, green leaf. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:aapt="http://schemas.android.com/aapt"
+    android:width="64dp"
+    android:height="64dp"
+    android:viewportWidth="256"
+    android:viewportHeight="256">
+
+    <!-- Stem and leaf -->
+    <path android:strokeColor="#FF3E7A3A" android:strokeWidth="10" android:strokeLineCap="round"
+        android:pathData="M150,150 C160,190 170,215 178,240" />
+    <path android:pathData="M168,206 C196,186 226,188 238,198 C222,220 192,226 168,206Z">
+        <aapt:attr name="android:fillColor">
+            <gradient android:type="linear" android:startX="168" android:startY="206"
+                android:endX="238" android:endY="198"
+                android:startColor="#FF2F6B2E" android:endColor="#FF7FBF5A" />
+        </aapt:attr>
+    </path>
+
+    <!-- Back petals -->
+    <path android:pathData="M128,30 C176,26 210,58 206,100 C202,132 168,136 128,124 C88,136 54,132 50,100 C46,58 80,26 128,30Z">
+        <aapt:attr name="android:fillColor">
+            <gradient android:type="radial" android:centerX="128" android:centerY="96"
+                android:gradientRadius="110"
+                android:startColor="#FFB3121C" android:endColor="#FF7A0A12" />
+        </aapt:attr>
+    </path>
+
+    <!-- Front petals -->
+    <path android:pathData="M40,118 C30,84 64,62 98,74 C122,82 128,110 124,132 C118,164 84,176 60,162 C48,154 42,138 40,118Z">
+        <aapt:attr name="android:fillColor">
+            <gradient android:type="radial" android:centerX="76" android:centerY="100"
+                android:gradientRadius="90"
+                android:startColor="#FFF0414A" android:endColor="#FFC0161F" />
+        </aapt:attr>
+    </path>
+    <path android:pathData="M216,118 C226,84 192,62 158,74 C134,82 128,110 132,132 C138,164 172,176 196,162 C208,154 214,138 216,118Z">
+        <aapt:attr name="android:fillColor">
+            <gradient android:type="radial" android:centerX="180" android:centerY="100"
+                android:gradientRadius="90"
+                android:startColor="#FFF0414A" android:endColor="#FFC0161F" />
+        </aapt:attr>
+    </path>
+    <path android:pathData="M128,104 C168,104 190,130 182,160 C174,190 150,200 128,200 C106,200 82,190 74,160 C66,130 88,104 128,104Z">
+        <aapt:attr name="android:fillColor">
+            <gradient android:type="radial" android:centerX="118" android:centerY="130"
+                android:gradientRadius="100"
+                android:startColor="#FFFF5A61" android:endColor="#FFC8141E" />
+        </aapt:attr>
+    </path>
+
+    <!-- Petal sheen -->
+    <path android:fillColor="#40FFFFFF"
+        android:pathData="M62,96 C68,82 86,78 98,84 C84,88 74,98 68,112 C62,110 60,102 62,96Z" />
+    <path android:fillColor="#33FFFFFF"
+        android:pathData="M100,124 C110,114 130,112 144,116 C126,120 112,128 104,140 C98,136 97,129 100,124Z" />
+
+    <!-- Black centre with a soft highlight -->
+    <path android:pathData="M128,112 m-26,0 a26,26 0 1,0 52,0 a26,26 0 1,0 -52,0">
+        <aapt:attr name="android:fillColor">
+            <gradient android:type="radial" android:centerX="120" android:centerY="104"
+                android:gradientRadius="30"
+                android:startColor="#FF3A3A3A" android:endColor="#FF0B0B0B" />
+        </aapt:attr>
+    </path>
+    <path android:fillColor="#59FFFFFF"
+        android:pathData="M118,98 m-6,0 a6,4 0 1,0 12,0 a6,4 0 1,0 -12,0" />
+</vector>

@@ -1,0 +1,23 @@
+# The one list of AUSSIE photographs. Tab separated, one row per image.
+# The app reads it for Options > About > Photo credits. scripts/PhotoArt.java
+# reads it to cut the images and to write licenses/ART-CREDITS.md.
+# src	out	fx	fy	kind	place	photo	author	licence	page
+summer.jpg	bg_summer.jpg	0.52	0.52	backdrop	Summer	Surfers Paradise during Sunrise	Sheba_Also	CC BY-SA 2.0	https://commons.wikimedia.org/wiki/File:Surfers_Paradise_during_Sunrise-01%2B_(218972508).jpg
+autumn.jpg	bg_autumn.jpg	0.50	0.50	backdrop	Autumn	Autumn Leaves at Blue Mountains	Guy7418	CC BY-SA 4.0	https://commons.wikimedia.org/wiki/File:Autumn_Leaves_at_Blue_Mountains,_Australia.jpg
+winter.jpg	bg_winter.jpg	0.50	0.55	backdrop	Winter	Snapper Rocks Queensland	Doreenpar14	CC BY-SA 4.0	https://commons.wikimedia.org/wiki/File:Snapper_Rocks_Queensland.jpg
+spring.jpg	bg_spring.jpg	0.50	0.55	backdrop	Spring	Belalie North, spring crop of canola	denisbin	CC0 1.0	https://commons.wikimedia.org/wiki/File:Belalie_North._Spring_crop_of_canola_in_flower._(31043024448).jpg
+christmas.jpeg	bg_christmas.jpg	0.50	0.50	backdrop	Christmas	Noosa Heads beach on Christmas Day	Kgbo	CC BY-SA 4.0	https://commons.wikimedia.org/wiki/File:Noosa_Heads_beach_on_Christmas_Day_2015_01.jpeg
+newyear.jpg	bg_newyear.jpg	0.50	0.50	backdrop	New Year	Sydney Harbour fireworks and smoke 2023	Dicklyon	CC BY-SA 4.0	https://commons.wikimedia.org/wiki/File:Sydney_Harbour_fireworks_and_smoke_2023.jpg
+australiaday.jpg	bg_australiaday.jpg	0.50	0.50	backdrop	Australia Day	Perth Australia Day flag at sunset	Orderinchaos	CC BY-SA 4.0	https://commons.wikimedia.org/wiki/File:Perth_Australia_Day_2015_flag_at_sunset.jpg
+easter.jpg	bg_easter.jpg	0.50	0.55	backdrop	Easter	Easter egg hunt in a spring garden	Shixart1985	CC BY 2.0	https://commons.wikimedia.org/wiki/File:Child_collects_eggs_in_a_garden_during_an_Easter_egg_hunt_in_springtime.jpg
+anzac.jpg	bg_anzac.jpg	0.50	0.55	backdrop	Anzac Day	Poppy field, Wendfeld	Radomianin	CC BY-SA 4.0	https://commons.wikimedia.org/wiki/File:Poppy_field,_Wendfeld.jpg
+labourday.jpg	bg_labourday.jpg	0.50	0.50	backdrop	Labour Day	Brisbane Story Bridge at dusk	John from Redcliffe	CC BY-SA 2.0	https://commons.wikimedia.org/wiki/File:Brisbane_Story_Bridge_at_Dusk%3D_(24149816842).jpg
+kingsbirthday.jpg	bg_kingsbirthday.jpg	0.50	0.45	backdrop	King's Birthday	Jacaranda in Brisbane, 2021	Kgbo	CC BY-SA 4.0	https://commons.wikimedia.org/wiki/File:Jacaranda_mimosifolia_flowering_in_Brisbane,_2021,_04.jpg
+halloween.jpg	bg_halloween.jpg	0.50	0.50	backdrop	Halloween	Jack-O-Lantern at night	Alabama Extension	CC0 1.0	https://commons.wikimedia.org/wiki/File:Jack-O-Lantern_at_night.jpg
+splash.jpg	splash_art.jpg	0.50	0.50	backdrop	Splash art	Bondi beach at dawn	Taro Taylor	CC BY 2.0	https://commons.wikimedia.org/wiki/File:Bondi_beach_at_dawn.jpg
+sky_clear.jpg	sky_clear.jpg	0.50	0.50	sky	Clear sky	Beach, blue sky and sun reflection	Joshchamas	CC BY-SA 4.0	https://commons.wikimedia.org/wiki/File:Beach,_waves,_blue_sky,_gold_sun_reflection.jpg
+sky_cloud.jpg	sky_cloud.jpg	0.50	0.50	sky	Cloudy sky	Cumulus humilis	William Crochot	CC BY-SA 4.0	https://commons.wikimedia.org/wiki/File:Cumulus_humilis_-_39.jpg
+sky_rain.jpg	sky_rain.jpg	0.50	0.50	sky	Rain sky	Dark rain clouds over Brofjorden	W.carter	CC BY-SA 4.0	https://commons.wikimedia.org/wiki/File:Dark_rain_clouds_departing_over_Brofjorden.jpg
+sky_snow.jpg	sky_snow.jpg	0.50	0.50	sky	Snow sky	First snowfall, Sky Meadows State Park	vastateparksstaff	CC BY 2.0	https://commons.wikimedia.org/wiki/File:First_snowfall_of_2022,_Sky_Meadows_State_Park_(dd).jpg
+sky_storm.jpg	sky_storm.jpg	0.50	0.50	sky	Storm sky	Lightning in Dallas, 2015	NOAA Photo Library	Public domain	https://commons.wikimedia.org/wiki/File:Lightning_in_Dallas_2015.jpg
+sky_night.jpg	sky_night.jpg	0.50	0.50	sky	Night sky	Starry sky from Tekapo	Butterflyyyyyyyy	CC0 1.0	https://commons.wikimedia.org/wiki/File:Starry_sky_from_Tekapo.jpg

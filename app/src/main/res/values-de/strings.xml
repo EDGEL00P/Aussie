@@ -1,0 +1,90 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">AUSSIE</string>
+    <string name="tagline">The Underworld</string>
+
+    <string name="tab_home">Start</string>
+    <string name="tab_live">Live-TV</string>
+    <string name="tab_sports">Sport</string>
+    <string name="tab_cinema">On Demand</string>
+    <string name="tab_broadcast">YouTube</string>
+    <string name="tab_apps">Apps</string>
+    <string name="tab_options">Einstellungen</string>
+    <string name="tab_more">Mehr</string>
+    <string name="tab_more_title">Weitere Tabs</string>
+
+    <string name="action_back">Zurück</string>
+    <string name="action_save">Speichern</string>
+    <string name="action_cancel">Abbrechen</string>
+    <string name="action_close">Schließen</string>
+    <string name="action_open">Öffnen</string>
+    <string name="action_refresh">Aktualisieren</string>
+    <string name="action_remove">Entfernen</string>
+    <string name="action_play">Abspielen</string>
+    <string name="action_pause">Pause</string>
+    <string name="action_stop">Stoppen</string>
+    <string name="action_resume">Fortsetzen</string>
+    <string name="action_search_apps">Apps suchen</string>
+    <string name="action_clear_search">Suche löschen</string>
+
+    <string name="apps_pane_apps">Apps</string>
+    <string name="apps_pane_weather">Wetter</string>
+    <string name="apps_section_title">Deine Apps</string>
+    <string name="apps_pinned_row">Angeheftete Apps</string>
+    <string name="apps_new_folder">Neuer Ordner</string>
+    <string name="apps_show_hidden">Ausgeblendet</string>
+    <string name="apps_folder_hint">OK gedrückt halten oder Menü auf einer Kachel drücken</string>
+    <string name="tile_pin_home">Auf Start anheften</string>
+    <string name="tile_unpin_home">Von Start lösen</string>
+    <string name="tile_rename">Umbenennen</string>
+    <string name="tile_reset_name">Namen zurücksetzen</string>
+    <string name="tile_move_left">Nach links</string>
+    <string name="tile_move_right">Nach rechts</string>
+    <string name="tile_add_to_folder">Zu Ordner hinzufügen</string>
+    <string name="tile_remove_from_folder">Aus Ordner entfernen</string>
+    <string name="tile_hide">App ausblenden</string>
+    <string name="tile_unhide">App einblenden</string>
+    <string name="tile_app_info">App-Info</string>
+    <string name="folder_add_apps">Apps hinzufügen</string>
+    <string name="folder_dissolve">Ordner auflösen</string>
+    <string name="folder_empty">Dieser Ordner enthält noch keine Apps.</string>
+
+    <string name="mini_player_title">Wird abgespielt</string>
+    <string name="mini_player_fullscreen">Vollbild</string>
+    <string name="mini_player_minimize">Hintergrund</string>
+    <string name="mini_player_empty">Derzeit wird nichts abgespielt.</string>
+
+    <string name="recents_title">Zuletzt verwendet</string>
+    <string name="recents_subtitle_system">Systemweite zuletzt verwendete Apps über Nutzungszugriff.</string>
+    <string name="recents_subtitle_local">Über AUSSIE geöffnete Apps (Nutzungszugriff für alle gewähren).</string>
+    <string name="recents_grant_usage">Nutzungszugriff</string>
+    <string name="recents_empty_title">Keine aktuellen Apps</string>
+    <string name="recents_empty_body">Geöffnete Apps erscheinen hier zum schnellen Wechseln.</string>
+    <string name="recents_hint">OK zum Wechseln, Menü / OK halten zum Schließen.</string>
+    <string name="recents_close_bg">Hintergrundprozess schließen</string>
+
+    <string name="key_service_description">Fängt nur Fernbedienungstasten ab, die in den AUSSIE-Einstellungen belegt sind.</string>
+    <string name="remote_mapper_title">Fernbedienung belegen</string>
+    <string name="remote_service_on">Bedienungshilfen-Tastendienst ist aktiv.</string>
+    <string name="remote_service_off">Aktiviere den AUSSIE-Tastendienst unter Bedienungshilfen für globale Kürzel.</string>
+    <string name="remote_open_accessibility">Bedienungshilfen</string>
+    <string name="remote_learn_button">Taste anlernen</string>
+    <string name="remote_empty_title">Keine Tasten belegt</string>
+    <string name="remote_empty_body">Wähle Taste anlernen und drücke eine Taste auf der Fernbedienung.</string>
+    <string name="remote_choose_action">Aktion wählen</string>
+    <string name="remote_learn_prompt_title">Fernbedienungstaste drücken</string>
+    <string name="remote_learn_prompt_body">Drücke die Taste, die neu belegt werden soll. Zurück zum Abbrechen.</string>
+
+    <string name="dream_label">AUSSIE Ambiente</string>
+    <string name="screensaver_start">Bildschirmschoner jetzt starten</string>
+    <string name="screensaver_system">System-Bildschirmschoner</string>
+
+    <string name="settings_general">Allgemein</string>
+    <string name="settings_profiles">Profile</string>
+    <string name="settings_livetv">Live-TV</string>
+    <string name="settings_streaming">Streaming</string>
+    <string name="settings_accounts">Konten</string>
+    <string name="settings_playback">Wiedergabe</string>
+    <string name="settings_appearance">Darstellung</string>
+    <string name="settings_network">Netzwerk</string>
+</resources>

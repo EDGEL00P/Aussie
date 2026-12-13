@@ -1,0 +1,90 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">AUSSIE</string>
+    <string name="tagline">The Underworld</string>
+
+    <string name="tab_home">Inicio</string>
+    <string name="tab_live">TV en vivo</string>
+    <string name="tab_sports">Deportes</string>
+    <string name="tab_cinema">A la carta</string>
+    <string name="tab_broadcast">YouTube</string>
+    <string name="tab_apps">Apps</string>
+    <string name="tab_options">Ajustes</string>
+    <string name="tab_more">Más</string>
+    <string name="tab_more_title">Más pestañas</string>
+
+    <string name="action_back">Atrás</string>
+    <string name="action_save">Guardar</string>
+    <string name="action_cancel">Cancelar</string>
+    <string name="action_close">Cerrar</string>
+    <string name="action_open">Abrir</string>
+    <string name="action_refresh">Actualizar</string>
+    <string name="action_remove">Quitar</string>
+    <string name="action_play">Reproducir</string>
+    <string name="action_pause">Pausar</string>
+    <string name="action_stop">Detener</string>
+    <string name="action_resume">Continuar</string>
+    <string name="action_search_apps">Buscar apps</string>
+    <string name="action_clear_search">Limpiar búsqueda</string>
+
+    <string name="apps_pane_apps">Apps</string>
+    <string name="apps_pane_weather">Clima</string>
+    <string name="apps_section_title">Tus apps</string>
+    <string name="apps_pinned_row">Apps fijadas</string>
+    <string name="apps_new_folder">Nueva carpeta</string>
+    <string name="apps_show_hidden">Ocultas</string>
+    <string name="apps_folder_hint">Mantén OK o pulsa Menú en cualquier icono para opciones</string>
+    <string name="tile_pin_home">Fijar en Inicio</string>
+    <string name="tile_unpin_home">Desfijar de Inicio</string>
+    <string name="tile_rename">Renombrar</string>
+    <string name="tile_reset_name">Restablecer nombre</string>
+    <string name="tile_move_left">Mover a la izquierda</string>
+    <string name="tile_move_right">Mover a la derecha</string>
+    <string name="tile_add_to_folder">Añadir a carpeta</string>
+    <string name="tile_remove_from_folder">Quitar de la carpeta</string>
+    <string name="tile_hide">Ocultar app</string>
+    <string name="tile_unhide">Mostrar app</string>
+    <string name="tile_app_info">Información de la app</string>
+    <string name="folder_add_apps">Añadir apps</string>
+    <string name="folder_dissolve">Eliminar carpeta</string>
+    <string name="folder_empty">Esta carpeta aún no tiene apps.</string>
+
+    <string name="mini_player_title">Reproduciendo</string>
+    <string name="mini_player_fullscreen">Pantalla completa</string>
+    <string name="mini_player_minimize">Segundo plano</string>
+    <string name="mini_player_empty">No se está reproduciendo nada.</string>
+
+    <string name="recents_title">Apps recientes</string>
+    <string name="recents_subtitle_system">Apps recientes del sistema mediante Acceso de uso.</string>
+    <string name="recents_subtitle_local">Apps abiertas desde AUSSIE (concede Acceso de uso para ver todas).</string>
+    <string name="recents_grant_usage">Acceso de uso</string>
+    <string name="recents_empty_title">Sin apps recientes</string>
+    <string name="recents_empty_body">Las apps que abras aparecerán aquí para cambiar rápido.</string>
+    <string name="recents_hint">Pulsa OK para cambiar, o Menú / Mantener OK para cerrar.</string>
+    <string name="recents_close_bg">Cerrar proceso en segundo plano</string>
+
+    <string name="key_service_description">Intercepta solo los botones del mando asignados en los ajustes de AUSSIE.</string>
+    <string name="remote_mapper_title">Botones del mando</string>
+    <string name="remote_service_on">El servicio de accesibilidad está activo.</string>
+    <string name="remote_service_off">Activa el servicio de teclas de AUSSIE en Accesibilidad para atajos globales.</string>
+    <string name="remote_open_accessibility">Accesibilidad</string>
+    <string name="remote_learn_button">Aprender botón</string>
+    <string name="remote_empty_title">Sin botones asignados</string>
+    <string name="remote_empty_body">Pulsa Aprender botón y presiona una tecla del mando para asignar acciones.</string>
+    <string name="remote_choose_action">Elegir acción</string>
+    <string name="remote_learn_prompt_title">Pulsa un botón del mando</string>
+    <string name="remote_learn_prompt_body">Presiona el botón físico que quieres reasignar. Pulsa Atrás para cancelar.</string>
+
+    <string name="dream_label">AUSSIE Ambiente</string>
+    <string name="screensaver_start">Iniciar salvapantallas ahora</string>
+    <string name="screensaver_system">Ajustes de salvapantallas del sistema</string>
+
+    <string name="settings_general">General</string>
+    <string name="settings_profiles">Perfiles</string>
+    <string name="settings_livetv">TV en vivo</string>
+    <string name="settings_streaming">Streaming</string>
+    <string name="settings_accounts">Cuentas</string>
+    <string name="settings_playback">Reproducción</string>
+    <string name="settings_appearance">Apariencia</string>
+    <string name="settings_network">Red</string>
+</resources>

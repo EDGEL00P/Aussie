@@ -1,0 +1,57 @@
+Starting a Gradle Daemon, 6 busy and 3 stopped Daemons could not be reused, use --status for details
+> Task :app:preBuild UP-TO-DATE
+> Task :app:preDebugBuild UP-TO-DATE
+> Task :app:generateDebugBuildConfig UP-TO-DATE
+> Task :app:generateDebugResources UP-TO-DATE
+> Task :app:packageDebugResources UP-TO-DATE
+> Task :app:processDebugNavigationResources UP-TO-DATE
+> Task :app:parseDebugLocalResources UP-TO-DATE
+> Task :app:generateDebugRFile UP-TO-DATE
+> Task :app:compileDebugKotlin
+e: file:///C:/dev/Aussie/app/src/main/java/com/aussie/tv/data/FreeCatalog.kt:72:56 Unresolved label.
+e: file:///C:/dev/Aussie/app/src/main/java/com/aussie/tv/data/FreeCatalog.kt:74:62 Unresolved label.
+e: file:///C:/dev/Aussie/app/src/main/java/com/aussie/tv/data/FreeCatalog.kt:76:68 Unresolved label.
+e: file:///C:/dev/Aussie/app/src/main/java/com/aussie/tv/data/FreeCatalog.kt:78:38 Unresolved label.
+e: file:///C:/dev/Aussie/app/src/main/java/com/aussie/tv/data/Profiles.kt:43:13 Suspend function 'suspend fun <T> attempt(crossinline block: suspend () -> T): Result<T>' can only be called from a coroutine or another suspend function.
+e: file:///C:/dev/Aussie/app/src/main/java/com/aussie/tv/data/Stalker.kt:143:20 Suspend function 'suspend fun <T> attempt(crossinline block: suspend () -> T): Result<T>' can only be called from a coroutine or another suspend function.
+e: file:///C:/dev/Aussie/app/src/main/java/com/aussie/tv/ui/OnDemandHome.kt:122:29 Unresolved reference 'rejectedKey'.
+e: file:///C:/dev/Aussie/app/src/main/java/com/aussie/tv/ui/OnDemandHome.kt:123:4 Unresolved reference 'rejectedKey'.
+e: file:///C:/dev/Aussie/app/src/main/java/com/aussie/tv/ui/OnDemandHome.kt:123:72 Unresolved reference 'lastError'.
+e: file:///C:/dev/Aussie/app/src/main/java/com/aussie/tv/ui/OnDemandHome.kt:209:60 Argument type mismatch: actual type is 'Any', but 'String' was expected.
+e: file:///C:/dev/Aussie/app/src/main/java/com/aussie/tv/ui/OnDemandHome.kt:511:4 Cannot infer type for type parameter 'R'. Specify it explicitly.
+e: file:///C:/dev/Aussie/app/src/main/java/com/aussie/tv/ui/OnDemandHome.kt:511:38 Cannot infer type for type parameter 'R'. Specify it explicitly.
+e: file:///C:/dev/Aussie/app/src/main/java/com/aussie/tv/ui/OnDemandHome.kt:512:1 Unresolved reference 'page'.
+e: file:///C:/dev/Aussie/app/src/main/java/com/aussie/tv/ui/OnDemandHome.kt:512:39 Cannot infer type for type parameter 'R'. Specify it explicitly.
+e: file:///C:/dev/Aussie/app/src/main/java/com/aussie/tv/ui/OnDemandHome.kt:512:39 Cannot infer type for type parameter 'T'. Specify it explicitly.
+e: file:///C:/dev/Aussie/app/src/main/java/com/aussie/tv/ui/OnDemandHome.kt:513:11 Cannot infer type for type parameter 'T'. Specify it explicitly.
+e: file:///C:/dev/Aussie/app/src/main/java/com/aussie/tv/ui/OnDemandHome.kt:659:16 Cannot infer type for type parameter 'R'. Specify it explicitly.
+e: file:///C:/dev/Aussie/app/src/main/java/com/aussie/tv/ui/OnDemandHome.kt:661:11 Unresolved reference 'full'.
+e: file:///C:/dev/Aussie/app/src/main/java/com/aussie/tv/ui/OnDemandHome.kt:662:5 Cannot infer type for type parameter 'T'. Specify it explicitly.
+e: file:///C:/dev/Aussie/app/src/main/java/com/aussie/tv/ui/OnDemandHome.kt:662:15 Cannot infer type for type parameter 'T'. Specify it explicitly.
+e: file:///C:/dev/Aussie/app/src/main/java/com/aussie/tv/ui/OnDemandHome.kt:662:42 Cannot infer type for type parameter 'T'. Specify it explicitly.
+e: file:///C:/dev/Aussie/app/src/main/java/com/aussie/tv/ui/OnDemandHome.kt:676:67 Cannot infer type for type parameter 'R'. Specify it explicitly.
+e: file:///C:/dev/Aussie/app/src/main/java/com/aussie/tv/ui/OnDemandHome.kt:676:93 Unresolved reference 'season'.
+
+> Task :app:compileDebugKotlin FAILED
+w: Detected multiple Kotlin daemon sessions at 
+
+
+[Incubating] Problems report is available at: file:///C:/dev/Aussie/build/reports/problems/problems-report.html
+FAILURE: Build failed with an exception.
+
+* What went wrong:
+Execution failed for task ':app:compileDebugKotlin' (registered by plugin 'com.android.internal.application').
+> A failure occurred while executing org.jetbrains.kotlin.compilerRunner.btapi.BuildToolsApiCompilationWork
+   > Kotlin compiler: UNRESOLVED_LABEL
+       Kotlin compiler error
+         Unresolved label.
+         Location: C:/dev/Aussie/app/src/main/java/com/aussie/tv/data/FreeCatalog.kt line 72
+
+* Try:
+> Run with --stacktrace option to get the stack trace.
+> Run with --info or --debug option to get more log output.
+> Run with --scan to get full insights from a Build Scan (powered by Develocity).
+> Get more help at https://help.gradle.org.
+
+BUILD FAILED in 1m 46s
+7 actionable tasks: 1 executed, 6 up-to-date

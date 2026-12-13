@@ -1,0 +1,25 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Flag of Australia. Geometry and colours from the public-domain Wikimedia
+     "Flag of Australia (converted).svg" (viewBox 10080x5040, canton pre-scaled by 840). -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="32dp"
+    android:height="16dp"
+    android:viewportWidth="10080"
+    android:viewportHeight="5040">
+    <path android:fillColor="#FF012169" android:pathData="M0,0H10080V5040H0Z" />
+    <group android:name="saltire_white">
+        <clip-path android:pathData="M0,0H5040V2520H0Z" />
+        <path android:strokeColor="#FFFFFFFF" android:strokeWidth="504"
+            android:pathData="M0,0L5040,2520M5040,0L0,2520" />
+    </group>
+    <group android:name="saltire_red">
+        <clip-path android:pathData="M0,0V1260H5040V2520H5040ZM5040,0H2520V2520H0V2520Z" />
+        <path android:strokeColor="#FFE4002B" android:strokeWidth="336"
+            android:pathData="M0,0L5040,2520M5040,0L0,2520" />
+    </group>
+    <path android:strokeColor="#FFFFFFFF" android:strokeWidth="840"
+        android:pathData="M2520,0V2520M0,1260H5040" />
+    <path android:strokeColor="#FFE4002B" android:strokeWidth="504"
+        android:pathData="M2520,0V2520M0,1260H5040" />
+    <path android:fillColor="#FFFFFFFF" android:pathData="M2520.00,3024.00 L2665.78,3477.27 L3111.06,3308.64 L2847.58,3705.23 L3257.05,3948.23 L2782.70,3989.49 L2848.02,4461.13 L2520.00,4116.00 L2191.98,4461.13 L2257.30,3989.49 L1782.95,3948.23 L2192.42,3705.23 L1928.94,3308.64 L2374.22,3477.27Z M7560.00,3840.00 L7629.42,4055.84 L7841.46,3975.54 L7715.99,4164.40 L7910.97,4280.11 L7685.09,4299.76 L7716.20,4524.35 L7560.00,4360.00 L7403.80,4524.35 L7434.91,4299.76 L7209.03,4280.11 L7404.01,4164.40 L7278.54,3975.54 L7490.58,4055.84Z M6300.00,1845.00 L6369.42,2060.84 L6581.46,1980.54 L6455.99,2169.40 L6650.97,2285.11 L6425.09,2304.76 L6456.20,2529.35 L6300.00,2365.00 L6143.80,2529.35 L6174.91,2304.76 L5949.03,2285.11 L6144.01,2169.40 L6018.54,1980.54 L6230.58,2060.84Z M7560.00,480.00 L7629.42,695.84 L7841.46,615.54 L7715.99,804.40 L7910.97,920.11 L7685.09,939.76 L7716.20,1164.35 L7560.00,1000.00 L7403.80,1164.35 L7434.91,939.76 L7209.03,920.11 L7404.01,804.40 L7278.54,615.54 L7490.58,695.84Z M8680.00,1509.00 L8749.42,1724.84 L8961.46,1644.54 L8835.99,1833.40 L9030.97,1949.11 L8805.09,1968.76 L8836.20,2193.35 L8680.00,2029.00 L8523.80,2193.35 L8554.91,1968.76 L8329.03,1949.11 L8524.01,1833.40 L8398.54,1644.54 L8610.58,1724.84Z M8064.00,2520.00 L8118.86,2654.49 L8263.72,2665.11 L8152.77,2758.84 L8187.43,2899.89 L8064.00,2823.33 L7940.57,2899.89 L7975.23,2758.84 L7864.28,2665.11 L8009.14,2654.49Z" />
+</vector>
