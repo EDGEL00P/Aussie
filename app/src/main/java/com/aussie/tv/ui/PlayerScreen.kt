@@ -314,6 +314,8 @@ fun PlayerScreen(
     onTimeshift: ((Long) -> Boolean)? = null,
     /** Archive playback only: back to the live channel. */
     onGoLive: (() -> Unit)? = null,
+    /** Live only: step this many stations up (+1) or down (-1) the playlist. False when there is none. */
+    onZap: ((Int) -> Boolean)? = null,
 ) {
     var attempt by remember(request) { mutableIntStateOf(0) }
     // Live TV recovery: the channel's own feed first, then its other copies.
@@ -355,6 +357,7 @@ fun PlayerScreen(
             feedLabel = if (request.isLive && feeds.size > 1) "FEED ${feedIndex + 1}/${feeds.size}" else null,
             onTimeshift = onTimeshift,
             onGoLive = onGoLive,
+            onZap = onZap,
         )
     }
 }
@@ -389,6 +392,7 @@ private fun PlayerSession(
     feedLabel: String? = null,
     onTimeshift: ((Long) -> Boolean)? = null,
     onGoLive: (() -> Unit)? = null,
+    onZap: ((Int) -> Boolean)? = null,
 ) {
     val context = LocalContext.current
     val exo = remember {
@@ -923,7 +927,8 @@ private fun PlayerSession(
 
     LaunchedEffect(uiVisible, panel, interaction) {
         if (uiVisible && panel == PlayerPanel.None && failure == null) {
-            delay(4_500)
+            // Six seconds: long enough to read the title and find a dock button from the couch.
+            delay(6_000)
             uiVisible = false
         }
     }
@@ -1067,15 +1072,24 @@ private fun PlayerSession(
                         false
                     } else {
                         when (event.key) {
-                            Key.DirectionCenter, Key.Enter, Key.Spacebar -> {
-                                exo?.let { it.playWhenReady = !it.playWhenReady }
+                            // With nothing on screen, OK only brings the controls up. It
+                            // used to toggle play and pause as well, so a press meant to
+                            // look at the choices also stopped the film. Play and pause
+                            // is the next OK, on the dock's play button, or the media key.
+                            Key.DirectionCenter, Key.Enter, Key.Spacebar -> true
+                            // Live: the arrows change station, the way CH+ and CH- do on
+                            // a remote that has them. Past either end of the list the
+                            // press is still used, so focus never leaves the picture.
+                            Key.DirectionUp -> {
+                                if (request.isLive) onZap?.invoke(1)
                                 true
                             }
-                            Key.DirectionUp, Key.Menu -> true
+                            // Films and shows have no station to change: Down opens the info sheet.
                             Key.DirectionDown -> {
-                                panel = PlayerPanel.Info
+                                if (request.isLive) onZap?.invoke(-1) else panel = PlayerPanel.Info
                                 true
                             }
+                            Key.Menu -> true
                             Key.DirectionLeft -> {
                                 if (!request.isLive) {
                                     openedBySeek = true

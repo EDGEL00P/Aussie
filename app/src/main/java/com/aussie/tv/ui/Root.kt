@@ -650,6 +650,20 @@ fun AppRoot(store: SettingsStore) {
                         ?.takeIf { state.canTimeshift(it) }
                         ?.let { id -> { from: Long -> state.timeshift(id, from) } },
                     onGoLive = request.timeshiftOf?.let { id -> { state.goLive(id) } },
+                    // Live: Up and Down walk the playlist's stations in order.
+                    onZap = request.channelId?.let { id ->
+                        { step: Int ->
+                            val stations = state.iptv?.channels.orEmpty()
+                            val index = stations.indexOfFirst { it.id == id }
+                            val next = stations.getOrNull(index + step)
+                            if (index < 0 || next == null) {
+                                false
+                            } else {
+                                state.play(next.toPlayRequest())
+                                true
+                            }
+                        }
+                    },
                 )
             }
 
