@@ -46,6 +46,15 @@ export JAVA_HOME="C:/dev/ShieldTV/CartelTV/.android-sdk/jdk-21.0.9+10"
 adb install -r app/build/outputs/apk/debug/app-debug.apk
 ```
 
+## Doc check
+
+After a fresh clone, enable the hook once. It runs `scripts/check-docs.ps1` before each commit
+and stops a commit that links to a doc file which is missing or not in git.
+
+```bash
+git config core.hooksPath .githooks
+```
+
 ## Plug and play
 
 A fresh install needs no login, key or setup. It loads a direct-HTTP public

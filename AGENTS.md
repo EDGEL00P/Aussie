@@ -53,7 +53,7 @@ $env:JAVA_HOME = "C:\dev\ShieldTV\CartelTV\.android-sdk\jdk-21.0.9+10"
 - Live smoke tests: add `-Paussie.live=true` (see `docs/testing.md`)
 - Lint: `.\gradlew.bat :app:lintDebug`. `abortOnError = true`, so a lint error fails the build.
 - Formatting: none is configured. No ktlint, no detekt, no `.editorconfig`. Match the file.
-- Doc links: `.\scripts\check-docs.ps1` fails on a link to a missing or untracked file. It also
+- Doc links: `.\scripts\check-docs.ps1` fails on a link to a file that is missing or not in git. It also
   runs as `pre-commit` from `.githooks/`; a fresh clone enables it once with
   `git config core.hooksPath .githooks`.
 
