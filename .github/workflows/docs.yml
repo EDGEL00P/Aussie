@@ -11,13 +11,10 @@ jobs:
       # The repo uses SHA-256 objects. A plain git init makes a SHA-1 repo, which cannot
       # read it, and actions/checkout@v4 fetches by commit id, which also fails.
       - name: Get the branch
-        env:
-          TOKEN: ${{ github.token }}
         run: |
           git init -q --object-format=sha256 .
           git remote add origin "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY"
-          git -c http.extraheader="AUTHORIZATION: basic $(printf 'x-access-token:%s' "$TOKEN" | base64 -w0)" \
-            fetch -q --depth=1 origin "${GITHUB_HEAD_REF:-$GITHUB_REF_NAME}"
+          git fetch -q --depth=1 origin "${GITHUB_HEAD_REF:-$GITHUB_REF_NAME}"
           git checkout -q FETCH_HEAD
       - name: Check doc links
         shell: pwsh
