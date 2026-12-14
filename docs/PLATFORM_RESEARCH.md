@@ -16,7 +16,7 @@ TMDB, TheTVDB, TVMaze, AIOMetadata, Nuvio Catalog, Trakt).
 `NuvioMedia/NuvioTV` (the old `tapframe/NuvioTV` now redirects here). 60 forks
 were listed; the sampled ones did not change the stream pipeline. The exception
 is `kernexshadow/NuvioTV`, whose `NntpFallbackPolicy.kt` is credited in Nuvio's
-own `STREAM_FALLBACK.md`.
+own stream-fallback note (STREAM_FALLBACK.md, at the root of its repo).
 
 ### 1.1 Stream search
 
@@ -75,9 +75,10 @@ Two mechanisms, both narrower than "try the next source":
   It then loads the shared source list, picks the next candidate with
   `StreamAutoPlaySelector`, resolves and switches. A startup watchdog treats
   "no first frame in N seconds" as a failure.
-- `STREAM_FALLBACK.md` + `StreamFallbackSession.kt`: a Usenet-only chain, up to
-  5 tries, 120 s budget. The doc is explicit: "Torrent, debrid HTTP, and other
-  streams report their normal failure even with the setting enabled."
+- Nuvio's stream-fallback note (STREAM_FALLBACK.md) + `StreamFallbackSession.kt`:
+  a Usenet-only chain, up to 5 tries, 120 s budget. The note is explicit:
+  "Torrent, debrid HTTP, and other streams report their normal failure even with
+  the setting enabled."
 - `PlayerRuntimeControllerExpiredLinkRefresh.kt`: only when the URL came from
   the reuse-last-link cache or has "likely expiring playback credentials". It
   re-fetches sources with `forceRefresh`, matches the same source by identity
@@ -296,7 +297,7 @@ Gaps against the rules above, in priority order:
 
 - NuvioTV: <https://github.com/NuvioMedia/NuvioTV> (`core/debrid/`,
   `PlayerRuntimeControllerSourceFallback.kt`,
-  `PlayerRuntimeControllerExpiredLinkRefresh.kt`, `STREAM_FALLBACK.md`,
+  `PlayerRuntimeControllerExpiredLinkRefresh.kt`, STREAM_FALLBACK.md,
   `StreamSourcesSidePanel.kt`, `LocalDebridAvailabilityService.kt`)
 - Nuvio protocol: <https://nuvio.tv/docs/addon-protocol>, FAQ:
   <https://nuvio.tv/faq>
@@ -306,7 +307,8 @@ Gaps against the rules above, in priority order:
 - AIOStreams: <https://github.com/Viren070/AIOStreams>,
   <https://aiostreams.org/configuration/options>
 - Torrentio resolver: `torrentio-scraper/addon/crates/addon/src/providers/realdebrid.rs`
-- Comet: `comet/api/endpoints/playback.py`, `docs/advanced/03-streaming-and-debrid-flow.md`
+- Comet: `comet/api/endpoints/playback.py`, and docs/advanced/03-streaming-and-debrid-flow.md
+  in its repo (paths are inside Comet, not this project)
 - StremThru: <https://github.com/MunifTanjim/stremthru>
 - POV (Rajput fork): <https://github.com/husnainahmedrana/pov-rajput-android-tv>
 - Bambi: <https://github.com/grodri99/bambi> (`SourceFailoverController.kt`,
@@ -324,3 +326,9 @@ Gaps against the rules above, in priority order:
 - TVMaze: <https://www.tvmaze.com/api>
 - AIOMetadata: <https://github.com/cedya77/aiometadata>
 - Nuvio catalog addon: <https://catalog.nuvio.tv/>
+
+## Read next
+
+- [STREAMING_RESEARCH.md](STREAMING_RESEARCH.md) for the playback detail
+- [NUVIO_FORKS.md](NUVIO_FORKS.md) for the forks worth reading
+- [ARCHITECTURE.md](../ARCHITECTURE.md) for how AUSSIE compares

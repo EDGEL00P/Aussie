@@ -244,7 +244,7 @@ A new gap, inset or size comes from the grid: 4, 8, 12, 16, 20, 24, 28, 36. Two 
 - **1 and 2 dp** for hairlines: a border, a divider, the focus ring.
 - **A fixed element size** such as a 40 dp bar or a 56 dp row, where a token already exists.
 
-`docs/DP_SPACE_AUDIT.md` measured where the code stands today: 1 320 dp literals, 114 distinct values, and two rhythms running side by side — the even family 2, 6, 10, 14, 18, 22 against the grid. The token object still carries 10, 14 and 22 (`Space.sm`, `Space.md`, `Space.rowGap`), so the grid is the direction, not a description of every value in the tree. Rounding 6→8, 10→8/12, 14→16, 18→20 and 22→24 moves each value by one step, which the eye does not catch at this density; a 9 dp gap next to a 10 dp gap is a 2 px difference that reads as a mistake.
+`docs/DP_SPACE_AUDIT.md` measured where the code stands today: 1 320 dp literals, 114 distinct values, and two rhythms running side by side — the even family 2, 6, 10, 14, 18, 22 against the grid. The token object still carries 10, 14 and 22 (the `Space` fields `sm`, `md` and `rowGap`), so the grid is the direction, not a description of every value in the tree. Rounding 6→8, 10→8/12, 14→16, 18→20 and 22→24 moves each value by one step, which the eye does not catch at this density; a 9 dp gap next to a 10 dp gap is a 2 px difference that reads as a mistake.
 
 The reason for one rhythm is not tidiness. Rows that should look equal must measure equal, or the screen looks hand-made in the bad way.
 

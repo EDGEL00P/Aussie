@@ -71,7 +71,7 @@ Hosts, manifests, genres, search, `meta.videos[]`, and Metahub artwork are confi
 - **`TmdbShelves.kt:348-366,580-604`, `Catalog.kt:184-203,262-294`** (`/meta/{movie|series}/{tt}.json`, `meta.videos[]`, `trailers[].source`, Metahub `/poster/small/`->`/poster/medium/`, `/background/medium/`, `/logo/medium/`) — **CONFIRMED** (`MediaModel.kt` is local only) — [Meta Spec](https://raw.githubusercontent.com/Stremio/stremio-addon-sdk/master/docs/api/responses/meta.md), [Series Meta](https://v3-cinemeta.strem.io/meta/series/tt0944947.json).
 
 ### Inferences
-- `meta.md` marks `genres`/`cast`/`director`/`trailers` for deprecation in favor of `links`/`trailerStreams`, though v3.0.14 returns both.
+- The Stremio addon SDK's meta response schema (meta.md in that repo) marks `genres`/`cast`/`director`/`trailers` for deprecation in favor of `links`/`trailerStreams`, though v3.0.14 returns both.
 
 ### Gaps
 - `github.com/Stremio/cinemeta` returned 404; verified via live manifests, endpoints, and `Stremio/stremio-addon-sdk`.

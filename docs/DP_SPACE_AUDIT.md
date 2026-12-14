@@ -173,7 +173,7 @@ written as 56.
 
 1. **Dialog width is multiplied, not capped.** `Widgets.kt:762` scales every dialog by 94%
    of its `widthIn` limit, so 902 dp renders 848 dp and 8 of 17 call sites ask for widths
-   the screen cannot reach. The SEE ALL "fix" and `REAL_ESTATE_AUDIT.md` both quote 902.
+   the screen cannot reach. The SEE ALL "fix" and `docs/REAL_ESTATE_AUDIT.md` both quote 902.
 2. **Two spacing steps, no rhythm.** 6/10/14/18/22 against 4/8/12/16/20/24. The six most
    used values (6, 10, 12, 8, 4, 14) are 635 of 1 320 literals, and they cannot all be
    right: 6 dp and 8 dp do the same job in different files.
@@ -223,3 +223,9 @@ written as 56.
   frame" in `Chrome.kt`. If the box runs another density, the dp figures hold and the pixel
   figures do not.
 - Colour and type are out of scope; `Palette.kt` holds no dp and was not audited here.
+
+## Read next
+
+- [DESIGN.md](../DESIGN.md) for the grid these numbers follow
+- [REAL_ESTATE_AUDIT.md](REAL_ESTATE_AUDIT.md) for the frame budget
+- [components.md](components.md) for the parts that own the space
