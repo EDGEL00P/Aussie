@@ -1,39 +1,141 @@
-# AUSSIE - agent notes
+# AGENTS.md
 
-Android TV launcher for the Shield TV (Android 11 / API 30) at `192.168.8.242:5555`.
-Kotlin + Compose, minSdk 30, compileSdk 37.1, AGP 9.5.3, Gradle 9.6, media3 1.11.1,
-NewPipeExtractor.
+## Project Overview
 
-## Build
+AUSSIE is an Android TV launcher (the home app) for a SHIELD TV on Android 11 / API 30 at
+`192.168.8.242:5555`. It puts the viewer's own IPTV, Debrid library, YouTube, weather and installed
+apps on one screen, with twelve seasonal theme packs. Kotlin and Compose, one module, one Activity.
+The "phone app" is a web page the TV serves, not an Android app. Hard constraints: API 30, a
+960 × 540 dp panel read from three metres, and user-supplied keys that must stay private.
 
-Never rely on the ambient Java (it is JDK 11). Use the wrapper with the bundled JDK 21:
+## Tech Stack
+
+- **Language:** Kotlin. Modern idioms: `object` singletons, `enum class` with fields, `data class`,
+  expression bodies.
+- **UI:** Jetpack Compose. Material 3 is used for its theming subsystems only (`ColorScheme`,
+  `Typography`, `Shapes`); every component is drawn by hand in `ui/Widgets.kt`. One XML layout
+  survives: `res/layout/live_preview_player.xml`. Do not add another.
+- **Architecture:** single module, packages `ui/`, `data/`, `service/`, `screensaver/`. Not MVVM:
+  `data/AppState.kt` is the single state owner, and screens read its values. One ViewModel exists
+  (`ui/OnDemandViewModel.kt`).
+- **DI:** none. No Hilt, no Koin. `object` singletons and constructor parameters.
+- **Async:** coroutines. `SettingsStore` exposes `StateFlow<Prefs>`; `AppState` exposes Compose
+  `mutableStateOf` values with `private set`.
+- **Navigation:** hand-written. A `Tab` enum in `ui/Chrome.kt` and a `when` in `ui/Root.kt`. No
+  Navigation Compose, no Navigation 3.
+- **Networking:** OkHttp, with DNS over HTTPS. `data/Http.kt` is the one client; the player shares
+  it. `org.json` for parsing. NewPipeExtractor for YouTube. No Retrofit.
+- **Storage:** SharedPreferences `"aussie"` via `SettingsStore`; `CatalogDb` (manual
+  `SQLiteOpenHelper`); `CatalogCache` for JSON; DataStore for migration markers; `SecurePrefs` for
+  encrypted tokens.
+- **Player:** media3 1.11.1 (ExoPlayer) with the OkHttp data source.
+- **Build:** AGP 9.5.3, Gradle 9.6, build runs on the bundled JDK 21, JVM target 17, core library
+  desugaring on.
+- **SDK:** `minSdk 30`, `targetSdk 37`, `compileSdk 37.1`.
+
+## Commands (from the repo root)
 
 ```powershell
-.\scripts\build.ps1            # debug
-.\scripts\build.ps1 -Install   # build + install + set as home
+.\scripts\build.ps1              # debug APK
+.\scripts\build.ps1 -Install     # build, install, set as home
+.\scripts\build.ps1 -Release     # release APK
 ```
 
-Manual: `$env:JAVA_HOME="C:\dev\ShieldTV\CartelTV\.android-sdk\jdk-21.0.9+10"` then
-`.\gradlew.bat :app:assembleDebug`. SDK lives at `C:\dev\ShieldTV\CartelTV\.android-sdk`
-(`local.properties` already points there).
+Manual build. Never use the ambient Java: it is JDK 11 and fails.
 
-If Gradle fails with `Unable to delete directory ...\.gradle\caches\9.6.0\transforms`,
-kill stray `java` processes first, clear `%USERPROFILE%\.gradle\caches\9.6.0\transforms`,
-and rebuild with `--no-daemon`.
+```powershell
+$env:JAVA_HOME = "C:\dev\ShieldTV\CartelTV\.android-sdk\jdk-21.0.9+10"
+.\gradlew.bat :app:assembleDebug
+```
 
-## Device
+- Unit tests: `.\gradlew.bat :app:testDebugUnitTest`
+- One class or method: `.\gradlew.bat :app:testDebugUnitTest --tests "*ThemeScheduleTest*"`
+- Live smoke tests: add `-Paussie.live=true` (see `docs/testing.md`)
+- Lint: `.\gradlew.bat :app:lintDebug`. `abortOnError = true`, so a lint error fails the build.
+- Formatting: none is configured. No ktlint, no detekt, no `.editorconfig`. Match the file.
+- Doc links: `.\scripts\check-docs.ps1` fails on a link to a missing or untracked file. It also
+  runs as `pre-commit` from `.githooks/`; a fresh clone enables it once with
+  `git config core.hooksPath .githooks`.
 
-- `adb connect 192.168.8.242:5555`, `adb install -r app/build/outputs/apk/debug/app-debug.apk`
-- Home role is held by `com.aussie.tv`. Google's launcher is `disabled-user`.
-  Restore with `adb shell pm enable com.google.android.tvlauncher`.
-- If home ever blanks: `adb shell pm enable com.google.android.tvlauncher` then relaunch.
+If Gradle fails with `Unable to delete directory ...\.gradle\caches\9.6.0\transforms`, kill stray
+`java` processes, clear `%USERPROFILE%\.gradle\caches\9.6.0\transforms`, and rebuild with
+`--no-daemon`.
 
-## Rules
+### Device
 
-- Keep `HOME` + `HOME_MAIN` + `LEANBACK_LAUNCHER` on `MainActivity`, `singleTask`,
-  `stateNotNeeded`, `excludeFromRecents`. Don't drop `BootReceiver` - it re-asserts home
-  after boot/update.
-- API 30 device: no splash-screen API, no predictive back.
-- Debrid/IPTV keys are user-supplied and stay in private prefs; never hardcode them.
-- Cleartext HTTP stays enabled - many panels are HTTP only.
-- `versionCode` bumps before every install you intend to keep.
+- `adb connect 192.168.8.242:5555`, then
+  `adb install -r app/build/outputs/apk/debug/app-debug.apk`.
+- The home role is held by `com.aussie.tv`. Google's launcher is `disabled-user`.
+- If home blanks: `adb shell pm enable com.google.android.tvlauncher`, then relaunch.
+
+## Project Structure
+
+```
+app/src/main/java/com/aussie/tv/
+├── MainActivity.kt        the Activity: home role, key gate, intent signals
+├── BootReceiver.kt        re-asserts home after boot or update
+├── data/                  96 files: fetch, parse, cache, prefs, phone servers
+├── ui/                    44 files: Root, screens, shared widgets, Theme.kt
+├── service/               AussieKeyService.kt (accessibility key remap)
+└── screensaver/           AussieDreamService.kt (daydream)
+app/src/test/java/com/aussie/tv/    50 test files, 360 tests
+app/src/main/res/                   font/ (2 files), drawable-nodpi/ (photos), raw/ (art list)
+```
+
+Screens are `ui/<Name>Screen.kt`. Each tab's screen is chosen in one `when` in `ui/Root.kt`. Data
+lives in `data/` as `<Domain>Repository` objects.
+
+## Design
+
+- `DESIGN.md` holds the values: colour, type, the 4 dp grid, shapes. Read it before UI work.
+- `STYLE.md` holds the Kotlin and resource rules. Read it before you write code.
+- `ARCHITECTURE.md` holds where code lives: the packages, the import rules, the data flow, and
+  where a new screen or a new data source starts.
+- `MOOD.md` holds the look and the voice, in words rather than values.
+- `docs/testing.md` holds what the tests cover, how to run them, and what still needs the TV.
+
+## Coding Rules
+
+- New UI is Compose. Do not add an XML layout or a `View`-based screen.
+- Expose state as `StateFlow` (prefs) or a `private set` Compose state (`AppState`). Hoist state
+  out of composables; do not hold a `Context` or a database handle in one.
+- Prefer `sealed` types for a fixed set of outcomes; `enum class` for a fixed list with fields.
+- Colour, type and shape come from `MaterialTheme` and the tokens in `ui/Theme.kt`. No hex, no raw
+  font, no new type scale in a screen.
+- Use the shared widgets: `Txt`, `Focusable`, `DialogFrame`, `PrimaryButton`, `GhostButton`.
+- Every user-facing string goes in `res/values/strings.xml`, under its area comment.
+- Composables have no `@Preview` in this project. Do not add one unless you also add the source
+  set it needs.
+- Full code and resource rules: `STYLE.md`.
+
+## Boundaries
+
+### Always
+
+- Read the doc under **Design** that covers what you are about to change.
+- Run the tests that cover the change (`docs/testing.md`), and build before you install.
+- Bump `versionCode` in `app/build.gradle.kts` before an install you intend to keep.
+
+### Ask first
+
+- Adding a third-party dependency.
+- Changing the manifest contract: `HOME`, `HOME_MAIN`, `LEANBACK_LAUNCHER`, `singleTask`,
+  `stateNotNeeded`, `excludeFromRecents`, or `BootReceiver`.
+- Adding or renaming a theme pack, which touches both `ThemePreset` and `WebTheme.PRESETS`.
+- Touching playback: `PlaybackResolver`, `PlayerMedia3.kt`, `MediaSessionBridge`.
+
+### Never
+
+- Put a key, token or password in source, a log line or a test. Debrid and IPTV keys are
+  user-supplied and stay in private prefs.
+- Add a hex code outside `ui/Theme.kt` and `data/WebTheme.kt`.
+- Turn off `lint { abortOnError = true }`, or weaken an assertion to make a test pass.
+- Add a second HTTP client; `Http.kt` must cover the app and the player.
+- Disable cleartext HTTP; many IPTV panels serve HTTP only.
+
+## Additional Guidance
+
+- `scripts/build.ps1` — build, install, set as home.
+- `README.md` — the user-facing description and setup.
+
+Handoff notes, `/context` and cache expiry: see `~/.claude/rules/workflow.md`.
