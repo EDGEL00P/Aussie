@@ -11,6 +11,7 @@ Read this first, then open the one file that matches the job. Each line says whe
 | `DESIGN.md` | You change anything visual: colour, type, spacing, shape |
 | `STYLE.md` | You write Kotlin or add a resource |
 | `MOOD.md` | You write copy, or need to know how the app should feel |
+| `Features.md` | You want the feature inventory, or the decision already taken for a block of the app |
 | `README.md` | You want the product description and setup steps for a viewer |
 
 ## `docs/`
