@@ -89,4 +89,7 @@ object SecurePrefs {
             String(cipher.doFinal(enc), Charsets.UTF_8)
         }.onFailure { cachedKey = null }.getOrNull()
     }
+
+    /** True when the keystore encrypts right now: a probe round-trips through it. */
+    fun healthy(): Boolean = runCatching { encryptOnce("aussie-probe") != null }.getOrDefault(false)
 }

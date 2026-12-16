@@ -4,6 +4,7 @@ import kotlinx.coroutines.runBlocking
 import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Assert.fail
 import org.junit.Before
@@ -86,19 +87,22 @@ class TrackerSyncTest {
 
     @Test
     fun mergeTraktPlaybackMarksPausedFractionAndSkipsBadValues() {
-        val saved = mutableListOf<Pair<String, Float>>()
+        val saved = mutableListOf<Triple<String, Float, Long>>()
         val count = TrackerSync.mergeTraktPlayback(
             listOf(
-                JSONObject("""{"type":"movie","progress":42.5,"movie":{"ids":{"tmdb":10,"imdb":"tt0000010"}}}"""),
+                JSONObject("""{"type":"movie","progress":42.5,"updated_at":"2026-07-04T10:00:00.000Z","movie":{"ids":{"tmdb":10,"imdb":"tt0000010"}}}"""),
                 JSONObject("""{"type":"episode","progress":50.0,"show":{"ids":{"tmdb":20}},"episode":{"season":3,"number":4}}"""),
                 JSONObject("""{"type":"movie","progress":0.5,"movie":{"ids":{"tmdb":99}}}"""), // too low
                 JSONObject("""{"type":"movie","progress":99.0,"movie":{"ids":{"tmdb":98}}}"""), // too high
             ),
-        ) { key, frac -> saved += key to frac }
+        ) { key, frac, at -> saved += Triple(key, frac, at) }
         assertEquals(2, count)
         assertEquals("tmdb:movie:10", saved[0].first)
         assertEquals(0.425f, saved[0].second, 0.001f)
+        // Trakt's updated_at becomes the merge timestamp the store compares local recency against.
+        assertTrue("updated_at must parse to a real epoch ms", saved[0].third > 1_700_000_000_000L)
         assertEquals("imdb:tt0000010", saved[1].first)
+        assertEquals("tv:20:S3E4 episode has no timestamp: 0 keeps local-wins", 0L, saved[2].third)
         assertEquals("tmdb:tv:20:S3E4", saved[2].first)
         assertEquals(0.5f, saved[2].second, 0.001f)
     }
@@ -106,7 +110,7 @@ class TrackerSyncTest {
     @Test
     fun mergeSimklPayloadsMarkExpectedKeys() {
         val watched = linkedSetOf<String>()
-        val paused = mutableListOf<Pair<String, Float>>()
+        val paused = mutableListOf<Triple<String, Float, Long>>()
 
         val movies = TrackerSync.mergeSimklWatchedMovies(
             JSONObject("""{"movies":[{"movie":{"ids":{"tmdb":"603","imdb":"tt0133093"}}}]}"""),
@@ -116,7 +120,7 @@ class TrackerSyncTest {
         ) { watched += it }
         val pauses = TrackerSync.mergeSimklPlayback(
             JSONArray("""[{"type":"episode","progress":33.0,"show":{"ids":{"tmdb":"1399"}},"episode":{"season":2,"number":3}}]"""),
-        ) { key, frac -> paused += key to frac }
+        ) { key, frac, at -> paused += Triple(key, frac, at) }
 
         assertEquals(1, movies)
         assertEquals(1, shows)
@@ -127,6 +131,25 @@ class TrackerSyncTest {
         assertTrue(watched.contains("imdb:tt0944947:S2E3"))
         assertEquals("tmdb:tv:1399:S2E3", paused.single().first)
         assertEquals(0.33f, paused.single().second, 0.001f)
+        assertEquals(0L, paused.single().third) // Simkl's playback list has no timestamps
+    }
+
+    @Test
+    fun mergeSimklWatchedShowsSkipsNonCompletedStatuses() {
+        val watched = linkedSetOf<String>()
+        val count = TrackerSync.mergeSimklWatchedShows(
+            JSONObject(
+                """{"shows":[
+                    {"status":"completed","show":{"ids":{"tmdb":"1399"}},"seasons":[{"number":1,"episodes":[{"number":1}]}]},
+                    {"status":"plan_to_watch","show":{"ids":{"tmdb":"603"}},"seasons":[{"number":1,"episodes":[{"number":1},{"number":2}]}]},
+                    {"status":"on_hold","show":{"ids":{"tmdb":"550"}},"seasons":[{"number":1,"episodes":[{"number":1}]}]}
+                ]}""",
+            ),
+        ) { watched += it }
+        assertEquals("only the completed show's episode merges", 1, count)
+        assertTrue(watched.contains("tmdb:tv:1399:S1E1"))
+        assertFalse("a plan_to_watch show must not become watched", "tmdb:tv:603:S1E1" in watched)
+        assertFalse("an on_hold show must not become watched", "tmdb:tv:550:S1E1" in watched)
     }
 
     @Test

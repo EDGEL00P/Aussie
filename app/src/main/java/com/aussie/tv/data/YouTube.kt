@@ -682,15 +682,21 @@ object YouTubeRepository {
     }
 
     /**
-     * The extractor request running right now, if any. OkHttp's blocking
-     * execute() never observes coroutine cancellation, so abandoning a resolve
-     * cancels this handle instead and the thread returns at once.
+     * The extractor requests running right now. OkHttp's blocking execute() never
+     * observes coroutine cancellation, so abandoning a resolve cancels these
+     * handles instead and the thread returns at once. A registry, not a single
+     * reference: background listing/search/channel fetches share the downloader,
+     * and a single slot would cancel whatever registered last rather than the
+     * resolve in flight.
      */
-    private val liveExtract = java.util.concurrent.atomic.AtomicReference<okhttp3.Call?>(null)
+    private val liveExtracts = java.util.concurrent.ConcurrentHashMap<okhttp3.Call, okhttp3.Call>()
 
     /** Stops the resolve in flight so an abandoned video cannot hold the player. */
     fun cancelResolve() {
-        liveExtract.getAndSet(null)?.cancel()
+        for (call in liveExtracts.keys) {
+            liveExtracts.remove(call)
+            runCatching { call.cancel() }
+        }
     }
 
     /**
@@ -722,7 +728,7 @@ object YouTubeRepository {
                 values.forEach { builder.addHeader(name, it) }
             }
             val call = TubeHttp.extractorClient().newCall(builder.build())
-            liveExtract.set(call)
+            liveExtracts[call] = call
             try {
                 call.execute().use { response ->
                     // YouTube's rate limit: the extractor and the screens see a rate
@@ -740,7 +746,7 @@ object YouTubeRepository {
                     )
                 }
             } finally {
-                liveExtract.compareAndSet(call, null)
+                liveExtracts.remove(call)
             }
         }
     }

@@ -313,7 +313,9 @@ object SearchText {
     }
 
     private val PROVIDER_PREFIX = Regex(
-        """^(?:(?:\[[^\]]*\]|\([^)]*\))\s*|(?i:(?:4K\s*DV|4K\s*HDR|4KDV|4K|UHD|FHD|HD|SD|1080P|720P|2160P|H\.?265|HEVC|DOLBY\s+VISION|VIP|RAW|MULTI|EN|ENG|US|USA|UK|GB|AU|AUS|CA|NZ|IE|FR|DE|ES|IT|PT|AR|NL|PL|RU|TR)\s*[:|\-]\s*))""",
+        // Region and language tags (US, IT, CA, EN, ...) are deliberately not here:
+        // they are indistinguishable from titles ("IT: Chapter Two", "US - 2019").
+        """^(?:(?:\[[^\]]*\]|\([^)]*\))\s*|(?i:(?:4K\s*DV|4K\s*HDR|4KDV|4K|UHD|FHD|HD|SD|1080P|720P|2160P|H\.?265|HEVC|DOLBY\s+VISION|VIP|RAW|MULTI|ENG)\s*[:|\-]\s*))""",
     )
     private val TRAILING_DV = Regex("""(?i)\s+dolby\s+vision\s*$""")
     private val TITLE_YEAR = Regex("""(?:\((\d{4})\)|\[(\d{4})\]|\s+-\s+(19\d{2}|20\d{2})\s*$)""")

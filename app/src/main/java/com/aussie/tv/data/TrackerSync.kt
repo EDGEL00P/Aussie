@@ -13,7 +13,7 @@ import org.json.JSONObject
  * - Trakt: paginates `/sync/watched/movies`, `/sync/watched/shows?extended=progress`,
  *   and `/sync/playback` (handling post-July-2026 100-item default truncation and
  *   explicit `extended=progress` requirement for season/episode arrays).
- * - Simkl: reads `/sync/all-items/movies/completed`, `/sync/all-items/shows/all`,
+ * - Simkl: reads `/sync/all-items/movies/completed`, `/sync/all-items/shows/completed`,
  *   and `/sync/playback`.
  * - Merges watched marks and cross-device pause fractions into [PlaybackStore] without
  *   overwriting newer local progress. Local progress is not pushed outbound.
@@ -146,7 +146,7 @@ object TrackerSync {
         val pauses = attempt { traktPages(prefs, "/sync/playback") }.getOrNull()
         if (pauses != null) {
             succeeded++
-            pausedItems = mergeTraktPlayback(pauses) { key, frac -> playback.saveRemoteFraction(key, frac) }
+            pausedItems = mergeTraktPlayback(pauses) { key, frac, at -> playback.saveRemoteFraction(key, frac, at) }
         }
         if (succeeded == 0) throw java.io.IOException("Trakt sync failed")
         return SyncSummary(watchedMovies, watchedEpisodes, pausedItems)
@@ -222,7 +222,10 @@ object TrackerSync {
             Simkl.call(prefs) { fresh ->
                 val cid = java.net.URLEncoder.encode(fresh.simklClientId.trim(), "UTF-8")
                 Net.get(
-                    "$SIMKL_BASE/sync/all-items/shows/all?extended=full&include_all_episodes=yes&client_id=$cid",
+                    // `completed` only: `all` would return plan_to_watch, hold and dropped
+                    // shows too, and the merge marks every episode of every returned show
+                    // watched — a single planned show would become fully seen locally.
+                    "$SIMKL_BASE/sync/all-items/shows/completed?extended=full&include_all_episodes=yes&client_id=$cid",
                     headers(fresh),
                 )
             }
@@ -243,7 +246,7 @@ object TrackerSync {
             succeeded++
             val arr = runCatching { JSONArray(pausesBody) }.getOrNull()
             if (arr != null) {
-                pausedItems = mergeSimklPlayback(arr) { key, frac -> playback.saveRemoteFraction(key, frac) }
+                pausedItems = mergeSimklPlayback(arr) { key, frac, at -> playback.saveRemoteFraction(key, frac, at) }
             }
         }
         if (succeeded == 0) throw java.io.IOException("Simkl sync failed")
@@ -293,16 +296,19 @@ object TrackerSync {
 
     internal fun mergeTraktPlayback(
         items: List<JSONObject>,
-        saveRemoteFraction: (String, Float) -> Unit,
+        saveRemoteFraction: (String, Float, Long) -> Unit,
     ): Int {
         var count = 0
         for (item in items) {
+            val at = item.strOrNull("updated_at")?.takeIf { it.isNotBlank() }
+                ?.let { runCatching { java.time.Instant.parse(it).toEpochMilli() }.getOrNull() }
+                ?: 0L
             val frac = (item.optDouble("progress", 0.0) / 100.0).toFloat()
             if (!frac.isFinite() || frac <= 0.01f || frac >= 0.92f) continue
             when (item.str("type")) {
                 "movie" -> {
                     val ids = item.optJSONObject("movie")?.optJSONObject("ids") ?: continue
-                    applyPausedMovie(ids.optInt("tmdb"), ids.strOrNull("imdb"), frac, saveRemoteFraction)
+                    applyPausedMovie(ids.optInt("tmdb"), ids.strOrNull("imdb"), frac, at, saveRemoteFraction)
                     count++
                 }
                 "episode" -> {
@@ -311,7 +317,7 @@ object TrackerSync {
                     val sNo = ep.optInt("season", -1)
                     val eNo = ep.optInt("number", 0)
                     if (sNo >= 0 && eNo > 0) {
-                        applyPausedEpisode(ids.optInt("tmdb"), ids.strOrNull("imdb"), sNo, eNo, frac, saveRemoteFraction)
+                        applyPausedEpisode(ids.optInt("tmdb"), ids.strOrNull("imdb"), sNo, eNo, frac, at, saveRemoteFraction)
                         count++
                     }
                 }
@@ -343,6 +349,13 @@ object TrackerSync {
         var count = 0
         for (i in 0 until arr.length()) {
             val entry = arr.optJSONObject(i) ?: continue
+            // Belt and braces for the endpoint filter: a non-completed status in the
+            // payload must not turn into watched episodes. The status can sit on the
+            // entry or inside the show object depending on the extended fields.
+            val status = (entry.strOrNull("status") ?: entry.optJSONObject("show")?.strOrNull("status"))
+                .orEmpty()
+                .lowercase(java.util.Locale.US)
+            if (status.isNotBlank() && status != "completed") continue
             val ids = entry.optJSONObject("show")?.optJSONObject("ids") ?: continue
             val tmdb = ids.str("tmdb").toIntOrNull() ?: ids.optInt("tmdb")
             val imdb = ids.strOrNull("imdb")
@@ -366,18 +379,21 @@ object TrackerSync {
 
     internal fun mergeSimklPlayback(
         arr: JSONArray,
-        saveRemoteFraction: (String, Float) -> Unit,
+        saveRemoteFraction: (String, Float, Long) -> Unit,
     ): Int {
         var count = 0
         for (i in 0 until arr.length()) {
             val item = arr.optJSONObject(i) ?: continue
             val frac = (item.optDouble("progress", 0.0) / 100.0).toFloat()
             if (!frac.isFinite() || frac <= 0.01f || frac >= 0.92f) continue
+            // Simkl's playback list carries no per-item timestamp: 0 keeps the
+            // store's fail-closed rule (undated remote never overwrites local).
+            val at = 0L
             when (item.str("type")) {
                 "movie" -> {
                     val ids = item.optJSONObject("movie")?.optJSONObject("ids") ?: continue
                     val tmdb = ids.str("tmdb").toIntOrNull() ?: ids.optInt("tmdb")
-                    applyPausedMovie(tmdb, ids.strOrNull("imdb"), frac, saveRemoteFraction)
+                    applyPausedMovie(tmdb, ids.strOrNull("imdb"), frac, at, saveRemoteFraction)
                     count++
                 }
                 "episode" -> {
@@ -387,7 +403,7 @@ object TrackerSync {
                     val sNo = ep.optInt("season", -1)
                     val eNo = ep.optInt("number", ep.optInt("episode", 0))
                     if (sNo >= 0 && eNo > 0) {
-                        applyPausedEpisode(tmdb, ids.strOrNull("imdb"), sNo, eNo, frac, saveRemoteFraction)
+                        applyPausedEpisode(tmdb, ids.strOrNull("imdb"), sNo, eNo, frac, at, saveRemoteFraction)
                         count++
                     }
                 }
@@ -426,10 +442,11 @@ object TrackerSync {
         tmdbId: Int,
         imdbId: String?,
         fraction: Float,
-        saveRemoteFraction: (String, Float) -> Unit,
+        at: Long,
+        saveRemoteFraction: (String, Float, Long) -> Unit,
     ) {
-        if (tmdbId > 0) saveRemoteFraction(movieKey(tmdbId), fraction)
-        imdbId?.takeIf { it.startsWith("tt") }?.let { saveRemoteFraction("imdb:$it", fraction) }
+        if (tmdbId > 0) saveRemoteFraction(movieKey(tmdbId), fraction, at)
+        imdbId?.takeIf { it.startsWith("tt") }?.let { saveRemoteFraction("imdb:$it", fraction, at) }
     }
 
     internal fun applyPausedEpisode(
@@ -438,11 +455,12 @@ object TrackerSync {
         season: Int,
         episode: Int,
         fraction: Float,
-        saveRemoteFraction: (String, Float) -> Unit,
+        at: Long,
+        saveRemoteFraction: (String, Float, Long) -> Unit,
     ) {
         val tag = "S${season}E$episode"
-        if (tmdbId > 0) saveRemoteFraction(episodeKey(tmdbId, season, episode), fraction)
-        imdbId?.takeIf { it.startsWith("tt") }?.let { saveRemoteFraction("imdb:$it:$tag", fraction) }
+        if (tmdbId > 0) saveRemoteFraction(episodeKey(tmdbId, season, episode), fraction, at)
+        imdbId?.takeIf { it.startsWith("tt") }?.let { saveRemoteFraction("imdb:$it:$tag", fraction, at) }
     }
 
 }

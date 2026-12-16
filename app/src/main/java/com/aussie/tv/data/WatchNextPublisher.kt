@@ -73,7 +73,14 @@ object WatchNextPublisher {
         intent.getStringExtra(EXTRA_WATCH_NEXT_KEY)?.takeIf { it.isNotBlank() }?.let { return it }
         val data = intent.data ?: return null
         if (data.scheme == SCHEME && data.host == HOST_PLAY) {
-            return data.getQueryParameter("key")?.takeIf { it.isNotBlank() }
+            val key = data.getQueryParameter("key")?.takeIf { it.isNotBlank() } ?: return null
+            // Rows published by build 79 carry the bare "movie:<id>"/"tv:<id>":
+            // map them onto the current "tm:" spelling so the old Watch Next
+            // cards still deep-link into the player.
+            return when {
+                key.startsWith("movie:") || key.startsWith("tv:") -> "tm:$key"
+                else -> key
+            }
         }
         return null
     }

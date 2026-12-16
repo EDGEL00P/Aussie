@@ -62,6 +62,7 @@ class PlaybackStore(context: Context, private val db: CatalogDb? = CatalogDb.get
         prefs.edit()
             .putLong("pos:$key", positionMs)
             .putLong("dur:$key", durationMs)
+            .putLong("posAt:$key", System.currentTimeMillis())
             .apply()
         db?.let { database ->
             ioExecutor.execute { runCatching { database.putProgress(key, null, positionMs, durationMs, seen) } }
@@ -144,6 +145,17 @@ class PlaybackStore(context: Context, private val db: CatalogDb? = CatalogDb.get
         return request.progressKey
     }
 
+    /**
+     * A/V delay memory is per video, so episode 1's correction never bleeds into
+     * episode 2; track choice and playback speed stay per show ([trackScopeKey]).
+     */
+    fun delayScopeKey(request: PlayRequest): String {
+        val base = trackScopeKey(request)
+        val s = request.season
+        val e = request.episode
+        return if (s != null && e != null) "$base:S${s}E$e" else base
+    }
+
     fun audioPref(scopeKey: String): String? = prefs.getString("aud:$scopeKey", null)?.takeIf { it.isNotBlank() }
 
     fun saveAudioPref(scopeKey: String, value: String) {
@@ -186,9 +198,9 @@ class PlaybackStore(context: Context, private val db: CatalogDb? = CatalogDb.get
     fun removeHistory(key: String) {
         val old = MediaKeys.legacyKey(key)
         prefs.edit().apply {
-            remove("pos:$key"); remove("dur:$key"); remove("seen:$key"); remove("rfrac:$key")
+            remove("pos:$key"); remove("dur:$key"); remove("seen:$key"); remove("rfrac:$key"); remove("posAt:$key")
             if (old != null) {
-                remove("pos:$old"); remove("dur:$old"); remove("seen:$old"); remove("rfrac:$old")
+                remove("pos:$old"); remove("dur:$old"); remove("seen:$old"); remove("rfrac:$old"); remove("posAt:$old")
             }
         }.apply()
         db?.let { database ->
@@ -200,10 +212,22 @@ class PlaybackStore(context: Context, private val db: CatalogDb? = CatalogDb.get
     }
 
     /** Remote tracker fractional resume (0.0..1.0) when local duration is not yet known. */
-    fun saveRemoteFraction(key: String, fraction: Float) {
+    fun saveRemoteFraction(key: String, fraction: Float, remoteUpdatedAtMs: Long = 0L) {
         if (fraction <= 0.01f || fraction >= 0.92f) return
-        if (position(key) > 0L || watched(key)) return
-        prefs.edit().putFloat("rfrac:$key", fraction).apply()
+        if (watched(key)) return
+        // Newer local state always wins ("merge without overwriting newer local").
+        // An undated remote (remoteUpdatedAtMs = 0) never displaces local progress.
+        val localAt = prefs.getLong("posAt:$key", 0L)
+        val hasLocal = position(key) > 0L
+        if (hasLocal && localAt > remoteUpdatedAtMs) return
+        val dur = duration(key)
+        if (hasLocal && dur > 0L && remoteUpdatedAtMs > 0L) {
+            // The remote state is newer: turn the fraction into a real position using
+            // the local duration, so resume follows the remote, not the stale local.
+            savePosition(key, (fraction * dur).toLong(), dur)
+        } else {
+            prefs.edit().putFloat("rfrac:$key", fraction).apply()
+        }
     }
 
     fun remoteFraction(key: String): Float {

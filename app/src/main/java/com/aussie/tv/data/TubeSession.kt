@@ -41,9 +41,13 @@ object TubeSession {
         if (!enc.isNullOrBlank()) {
             val decrypted = com.aussie.tv.data.SecurePrefs.decrypt(enc)
             if (!decrypted.isNullOrBlank()) return decrypted
-            // Keystore key was invalidated/lost so ciphertext can never decrypt; purge so
-            // signedIn() stops falsely claiming a live session and the user can sign in again.
-            p.edit().remove(KEY_REFRESH_ENC).apply()
+            // Purge only when the keystore provably works and the blob still fails:
+            // that is a re-issued key, and the ciphertext can never come back. A
+            // transient provider error must not destroy the stored refresh token,
+            // so the blob stays and the next attempt retries it.
+            if (com.aussie.tv.data.SecurePrefs.healthy()) {
+                p.edit().remove(KEY_REFRESH_ENC).apply()
+            }
         }
         val legacy = p.getString(KEY_REFRESH, "").orEmpty()
         if (legacy.isNotBlank()) {

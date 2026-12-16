@@ -58,10 +58,17 @@ object AppUpdate {
     const val DEFAULT_UPDATE_URL = "https://api.github.com/repos/EDGEL00P/Aussie/releases/latest"
     private const val MIN_FREE_FALLBACK_BYTES = 180L * 1024L * 1024L
 
-    /** Deletes leftover APKs from previous installs so cache doesn't bloat on TV boxes. */
+    /**
+     * Deletes leftover APKs from previous installs so cache doesn't bloat on TV
+     * boxes. Runs once per app version, not once per Activity create: a download
+     * in flight must survive a recreation mid-stream.
+     */
     fun cleanupCache(context: Context) {
+        val prefs = context.getSharedPreferences("aussie_update", Context.MODE_PRIVATE)
+        if (prefs.getInt("cleaned_version", 0) >= BuildConfig.VERSION_CODE) return
         val dir = File(context.cacheDir, "updates")
         if (dir.isDirectory) dir.listFiles()?.forEach { runCatching { it.delete() } }
+        prefs.edit().putInt("cleaned_version", BuildConfig.VERSION_CODE).apply()
     }
 
     /** Reads the update file (custom JSON or GitHub Releases API). Null means this copy is already the newest. */

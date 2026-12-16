@@ -142,9 +142,9 @@ fun MatchSpotlight(
                 if (match.live || match.finished) {
                     val spoiler = LocalSpoilerFree.current
                     Row(verticalAlignment = Alignment.CenterVertically) {
-                        Txt(Spoiler.mask((match.home.score ?: 0).toString(), spoiler) ?: "-", digits(44.sp, homeTint, 0.5.sp), maxLines = 1)
+                        Txt(Spoiler.mask(match.home.score?.toString() ?: "-", spoiler) ?: "-", digits(44.sp, homeTint, 0.5.sp), maxLines = 1)
                         Txt("  -  ", digits(28.sp, MaterialTheme.colorScheme.muted, 0.sp), maxLines = 1)
-                        Txt(Spoiler.mask((match.away.score ?: 0).toString(), spoiler) ?: "-", digits(44.sp, awayTint, 0.5.sp), maxLines = 1)
+                        Txt(Spoiler.mask(match.away.score?.toString() ?: "-", spoiler) ?: "-", digits(44.sp, awayTint, 0.5.sp), maxLines = 1)
                     }
                 } else {
                     Txt(sportTime(match.start), digits(40.sp, MaterialTheme.colorScheme.onSurface, 1.sp), maxLines = 1)

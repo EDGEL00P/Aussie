@@ -358,6 +358,10 @@ private fun audioSafeRenderers(
             }
         }
     }.apply {
+        // Prefer the vendored dav1d software AV1 renderer over the platform's
+        // libgav1 decoder; it claims only video/av1, so H.264/HEVC/VP9 still go
+        // to the Shield's hardware MediaCodec paths.
+        setExtensionRendererMode(DefaultRenderersFactory.EXTENSION_RENDERER_MODE_PREFER)
         // Automatic: better A/V stability on API 30 Shield (no manual input).
         runCatching { forceEnableMediaCodecAsynchronousQueueing() }
     }
@@ -568,6 +572,7 @@ private fun PlayerSession(
     val manualRangesClearedToast = stringResource(R.string.player_manual_ranges_cleared)
     val probe = remember { FrameRateProbe() }
     val trackScopeKey = remember(request) { playback.trackScopeKey(request) }
+    val delayScopeKey = remember(request) { playback.delayScopeKey(request) }
     val reclaimedPlayer = remember {
         Monitors.releaseAll()
         com.aussie.tv.data.MediaSessionBridge.takeMinimized(request)?.also {
@@ -610,8 +615,8 @@ private fun PlayerSession(
     var reconnects by remember { mutableIntStateOf(priorReconnects) }
     var speed by remember { mutableFloatStateOf(if (request.isLive) 1f else playback.playbackSpeed(trackScopeKey)) }
     var videoFit by remember { mutableStateOf(VideoFit.byId(prefs.videoFit)) }
-    var subDelayMs by remember(trackScopeKey) { mutableIntStateOf(playback.subtitleDelayMs(trackScopeKey)) }
-    var audDelayMs by remember(trackScopeKey) { mutableIntStateOf(playback.audioDelayMs(trackScopeKey)) }
+    var subDelayMs by remember(delayScopeKey) { mutableIntStateOf(playback.subtitleDelayMs(delayScopeKey)) }
+    var audDelayMs by remember(delayScopeKey) { mutableIntStateOf(playback.audioDelayMs(delayScopeKey)) }
     var subtitlesDisabled by remember { mutableStateOf(!prefs.subtitlesByDefault) }
     var trackPrefsApplied by remember(trackScopeKey) { mutableStateOf(false) }
     var panel by remember { mutableStateOf(PlayerPanel.None) }
@@ -1016,7 +1021,7 @@ private fun PlayerSession(
         val next = if (deltaMs == 0) 0 else (subDelayMs + deltaMs).coerceIn(-SubtitleDelayRenderer.MAX_MS, SubtitleDelayRenderer.MAX_MS)
         subDelayMs = next
         sync.setSubtitleDelayMs(next)
-        playback.saveSubtitleDelayMs(trackScopeKey, next)
+        playback.saveSubtitleDelayMs(delayScopeKey, next)
         toast = if (next == 0) context.getString(R.string.player_sub_sync_reset) else context.getString(R.string.player_sub_sync_value, formatOffsetMs(next))
     }
 
@@ -1025,7 +1030,7 @@ private fun PlayerSession(
         val next = if (deltaMs == 0) 0 else (audDelayMs + deltaMs).coerceIn(-AudioDelaySink.MAX_MS, AudioDelaySink.MAX_MS)
         audDelayMs = next
         sync.setAudioDelayMs(next)
-        playback.saveAudioDelayMs(trackScopeKey, next)
+        playback.saveAudioDelayMs(delayScopeKey, next)
         toast = if (next == 0) context.getString(R.string.player_audio_sync_reset) else context.getString(R.string.player_audio_sync_value, formatOffsetMs(next))
     }
 

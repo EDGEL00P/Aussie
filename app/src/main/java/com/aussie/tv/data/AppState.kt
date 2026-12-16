@@ -203,8 +203,6 @@ class AppState(val context: Context, private val store: SettingsStore? = null) {
     /** The ranked list behind the current play, kept for the Back source list. */
     var lastSources by mutableStateOf<List<ScrapedStream>>(emptyList())
         private set
-    var lastSourcesTitle by mutableStateOf<String?>(null)
-        private set
     var sourcesOpen by mutableStateOf(false)
         private set
 
@@ -535,7 +533,9 @@ class AppState(val context: Context, private val store: SettingsStore? = null) {
         "${channels.size}|" +
             channels.take(40).joinToString("|") { it.id } + "|" +
             channels.takeLast(10).joinToString("|") { it.id } + "|" +
-            prefs.epgUrls + "|" + prefs.epgOverrides.hashCode()
+            // The overrides string itself, not its hashCode: a 32-bit collision would
+            // silently reuse a stale guide mapping.
+            prefs.epgUrls + "|" + prefs.epgOverrides
 
     suspend fun loadGuide(prefs: Prefs, iptvData: IptvData, channels: List<Channel>, force: Boolean = false) {
         val key = guideCacheKey(channels, prefs)
@@ -1469,7 +1469,6 @@ class AppState(val context: Context, private val store: SettingsStore? = null) {
                 return "No sources for ${title.name}. Choose one in SOURCES."
             }
             lastSources = ordered
-            lastSourcesTitle = title.name
             sourceSession = SourceSession(title, seasonNo, episodeNo, ordered)
             android.util.Log.i("Playback", "sources=${ordered.size} first=${ordered.first().title}")
             return tryFrom(prefs, 0)
@@ -1609,7 +1608,9 @@ class AppState(val context: Context, private val store: SettingsStore? = null) {
         if (multiview.size > multiviewLimit) multiview = multiview.take(multiviewLimit)
         if (multiview.isEmpty()) return
         // One connection per tile: the full player gives its stream back first.
-        player = null
+        // closePlayer(), not a bare null: an in-flight Stalker portal resolve
+        // must be cancelled, or it lands in play() and yanks the wall away.
+        closePlayer()
         multiviewOpen = true
     }
 
@@ -1691,6 +1692,17 @@ class AppState(val context: Context, private val store: SettingsStore? = null) {
                 .apply()
         }
         lastPlayed = request
+        // A play outside the current source session (a channel, YouTube, a
+        // file, a fresh catalog resolve) must not show the previous title's
+        // SOURCES button: openSources() would fail its URL check and the
+        // button's handler closes the player on failure. playStream() sets
+        // session.lastUrl = request.url just before this call, so a session
+        // play keeps its list here.
+        if (sourceSession?.lastUrl != request.url) {
+            lastSources = emptyList()
+            lastSourcesTitle = null
+            sourceSession = null
+        }
         // Full screen takes over from the wall and its connections.
         multiviewOpen = false
         queue = upcoming
@@ -1778,8 +1790,10 @@ class AppState(val context: Context, private val store: SettingsStore? = null) {
     }
 
     /**
-     * Back from the player opens the ranked source list, one press away.
-     * False when the current play has no list (a channel, YouTube, a file).
+     * Opens the ranked source list behind the current play. The player's
+     * SOURCES button is its only door; Back never opens it. False when the
+     * current play has no list (a channel, YouTube, a file) or no longer
+     * matches the session's stream.
      */
     fun openSources(): Boolean {
         val session = sourceSession ?: return false

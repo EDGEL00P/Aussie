@@ -205,8 +205,11 @@ object SportsNetworks {
             }
 
             val patterns = ALIASES[norm] ?: listOf(norm)
-            val exclusions = NON_SPORTS_EXCLUSIONS[norm].orEmpty()
             for (pattern in patterns) {
+                // Exclusions are keyed by the alias-canonical name ("usa"), so look
+                // them up per pattern: the broadcast name ("USA Network") only ever
+                // expands into those keys afterwards.
+                val exclusions = (NON_SPORTS_EXCLUSIONS[pattern].orEmpty() + NON_SPORTS_EXCLUSIONS[norm].orEmpty())
                 val paddedPat = " $pattern "
                 val patTokens = pattern.split(' ')
                 // Every match path requires all pattern tokens in entry.tokens, so start from the rarest posting list.

@@ -302,13 +302,31 @@ object DebridRepository {
     ): PlayRequest {
         var info = rdInfo(key, id)
         var filesSelected = false
+        var reselected = ""
         var ticks = 0
         // Unified state machine: handles magnet_conversion -> waiting_files_selection -> downloaded
         // even when magnet_conversion takes longer than a few seconds.
         while (true) {
             val status = info.str("status")
             val links = info.optJSONArray("links")?.length() ?: 0
-            if (status == "downloaded" && links > 0) break
+            if (status == "downloaded" && links > 0) {
+                // A pack downloaded with one episode selected keeps the other
+                // episodes out of its links array: re-open the selection for the
+                // wanted file instead of pushing the next episode onto a fresh
+                // torrent. Bounded by the same tick cap as every other wait.
+                val wanted = pickPackFile(rdPack(info), season, episode, fileIdx, filename)
+                if (wanted == null || linkFor(info, wanted.file.id).isNotBlank() || wanted.file.id == reselected) break
+                if (ticks++ >= 10) throw IllegalStateException("Real-Debrid is still preparing this release. Try again shortly.")
+                reselected = wanted.file.id
+                Net.postForm(
+                    "$RD/torrents/selectFiles/$id",
+                    mapOf("files" to wanted.file.id),
+                    rdHeaders(key),
+                )
+                delay(1_500)
+                info = rdInfo(key, id)
+                continue
+            }
             if (status in RD_FATAL) {
                 throw IllegalStateException("Real-Debrid can't play this release. Choose another source.")
             }

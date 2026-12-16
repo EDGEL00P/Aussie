@@ -145,6 +145,12 @@ class CoreBuildFixesTest {
         assertTrue(SearchText.match("bad breaking", "Breaking Bad").band >= SearchText.BAND_WORD_START)
         assertEquals("Dune (2021)", SearchText.cleanDisplayTitle("4KDV: Dune (2021)"))
         assertEquals("CSI: Miami", SearchText.cleanDisplayTitle("CSI: Miami"))
+        // Region and language prefixes must not eat real titles that begin the same way.
+        assertEquals("IT: Chapter Two", SearchText.cleanDisplayTitle("IT: Chapter Two"))
+        assertEquals("US - 2019", SearchText.cleanDisplayTitle("US - 2019"))
+        assertEquals("CA: Every Day", SearchText.cleanDisplayTitle("CA: Every Day"))
+        assertEquals("Chapter Two", SearchText.cleanDisplayTitle("ENG: Chapter Two"))
+        assertEquals("a bare quality tag without a separator is a title, not a prefix", "4K", SearchText.cleanDisplayTitle("4K"))
         assertEquals("4K DV", SearchText.titleQuality("4KDV: Dune (2021)").second)
     }
 
