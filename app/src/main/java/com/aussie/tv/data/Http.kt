@@ -33,7 +33,13 @@ object Http {
     }
 
     private val doh: Dns by lazy {
-        val bootstrap = base.newBuilder().dns(Dns.SYSTEM).build()
+        val bootstrap = base.newBuilder()
+            .dns(Dns.SYSTEM)
+            .connectTimeout(2, TimeUnit.SECONDS)
+            .readTimeout(2, TimeUnit.SECONDS)
+            .writeTimeout(2, TimeUnit.SECONDS)
+            .callTimeout(3, TimeUnit.SECONDS)
+            .build()
         val cloudflare = DnsOverHttps.Builder()
             .client(bootstrap)
             .url("https://cloudflare-dns.com/dns-query".toHttpUrl())
@@ -45,10 +51,19 @@ object Http {
             .bootstrapDnsHosts(InetAddress.getByName("8.8.8.8"), InetAddress.getByName("8.8.4.4"))
             .build()
         object : Dns {
-            override fun lookup(hostname: String): List<InetAddress> =
-                runCatching { cloudflare.lookup(hostname) }
+            @Volatile private var dohBypassUntilMs = 0L
+
+            override fun lookup(hostname: String): List<InetAddress> {
+                val now = System.currentTimeMillis()
+                if (now < dohBypassUntilMs) return Dns.SYSTEM.lookup(hostname)
+                val resolved = runCatching { cloudflare.lookup(hostname) }
                     .recoverCatching { google.lookup(hostname) }
-                    .getOrElse { Dns.SYSTEM.lookup(hostname) }
+                    .getOrNull()
+                if (!resolved.isNullOrEmpty()) return resolved
+                // Both DoH endpoints failed (offline or blocked): short circuit to system DNS for 30 s.
+                dohBypassUntilMs = now + 30_000L
+                return Dns.SYSTEM.lookup(hostname)
+            }
         }
     }
 

@@ -169,10 +169,10 @@ object TmdbPeople {
             val arr = o.optJSONArray("results") ?: JSONArray()
             (0 until arr.length()).mapNotNull { i ->
                 val item = arr.optJSONObject(i) ?: return@mapNotNull null
-                val url = img(item.optString("file_path"), if (item.str("image_type") == "still") "w300" else "w780") ?: return@mapNotNull null
+                val url = img(item.strOrNull("file_path"), if (item.str("image_type") == "still") "w300" else "w780") ?: return@mapNotNull null
                 val media = item.optJSONObject("media")
-                val label = media?.optString("title").orEmpty()
-                    .ifBlank { media?.optString("name").orEmpty() }
+                val label = media?.str("title").orEmpty()
+                    .ifBlank { media?.str("name").orEmpty() }
                 PersonImage(url, wide = item.optDouble("aspect_ratio", 1.0) >= 1.2, label = label)
             }.distinctBy { it.url }
         }
@@ -204,9 +204,9 @@ object TmdbPeople {
                     if (id <= 0L || id == detail.person.id || !here.add(id)) continue
                     val ref = PersonRef(
                         id = id,
-                        name = c.optString("name").trim(),
-                        character = c.optString("character").trim(),
-                        profile = img(c.optString("profile_path"), "w185"),
+                        name = c.str("name").trim(),
+                        character = c.str("character").trim(),
+                        profile = img(c.strOrNull("profile_path"), "w185"),
                         order = c.optInt("order", i),
                     )
                     if (ref.name.isBlank()) continue
@@ -259,12 +259,12 @@ object TmdbPeople {
     private fun gallery(array: JSONArray, wide: Boolean): List<PersonImage> =
         (0 until array.length()).mapNotNull { i ->
             val o = array.optJSONObject(i) ?: return@mapNotNull null
-            val url = img(o.optString("file_path"), "h632") ?: return@mapNotNull null
+            val url = img(o.strOrNull("file_path"), "h632") ?: return@mapNotNull null
             PersonImage(url, wide, "")
         }.distinctBy { it.url }
 
     private fun strings(array: JSONArray?, limit: Int): List<String> =
-        (0 until (array?.length() ?: 0)).mapNotNull { array?.optString(it)?.trim()?.ifBlank { null } }
+        (0 until (array?.length() ?: 0)).mapNotNull { array?.strOrNull(it)?.trim()?.ifBlank { null } }
             .distinct().take(limit)
 
     private fun img(path: String?, size: String): String? =
@@ -300,7 +300,7 @@ object TmdbPeople {
             for (i in 0 until list.length()) {
                 val claim = list.optJSONObject(i) ?: continue
                 val award = claim.optJSONObject("mainsnak")?.optJSONObject("datavalue")
-                    ?.optJSONObject("value")?.optString("id") ?: continue
+                    ?.optJSONObject("value")?.strOrNull("id") ?: continue
                 if (!award.startsWith("Q")) continue
                 rows += AwardRow(award, yearOf(claim), workOf(claim), nominated)
             }
@@ -313,7 +313,7 @@ object TmdbPeople {
         )
         val labels = labelsJson.optJSONObject("entities") ?: JSONObject()
         fun label(id: String?): String? =
-            id?.let { labels.optJSONObject(it)?.optJSONObject("labels")?.optJSONObject("en")?.optString("value") }
+            id?.let { labels.optJSONObject(it)?.optJSONObject("labels")?.optJSONObject("en")?.strOrNull("value") }
                 ?.trim()?.ifBlank { null }
         // A win in the same year for the same work beats a nomination, so drop
         // the duplicate nomination row when Wikidata carries both.
@@ -338,12 +338,12 @@ object TmdbPeople {
     private fun yearOf(claim: JSONObject): Int? {
         val time = claim.optJSONObject("qualifiers")?.optJSONArray("P585")
             ?.optJSONObject(0)?.optJSONObject("datavalue")?.optJSONObject("value")
-            ?.optString("time") ?: return null
+            ?.strOrNull("time") ?: return null
         return time.drop(1).take(4).toIntOrNull()
     }
 
     private fun workOf(claim: JSONObject): String? =
         claim.optJSONObject("qualifiers")?.optJSONArray("P1686")
-            ?.optJSONObject(0)?.optJSONObject("datavalue")?.optJSONObject("value")?.optString("id")
+            ?.optJSONObject(0)?.optJSONObject("datavalue")?.optJSONObject("value")?.strOrNull("id")
             ?.takeIf { it.startsWith("Q") }
 }

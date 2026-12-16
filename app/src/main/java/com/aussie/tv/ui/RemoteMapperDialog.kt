@@ -11,6 +11,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -18,6 +19,8 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
@@ -25,11 +28,15 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.aussie.tv.R
 import com.aussie.tv.data.AppEntry
 import com.aussie.tv.data.KeyRemapRule
 import com.aussie.tv.data.RemoteRemapStore
 import com.aussie.tv.service.AussieKeyService
+import kotlinx.coroutines.delay
 
 private enum class ActionSlot { Tap, DoubleTap, Hold }
 
@@ -49,10 +56,20 @@ fun RemoteMapperDialog(
     var editing by remember { mutableStateOf<KeyRemapRule?>(null) }
     var pickingSlot by remember { mutableStateOf<ActionSlot?>(null) }
 
-    DisposableEffect(Unit) {
+    val lifecycleOwner = LocalLifecycleOwner.current
+    DisposableEffect(lifecycleOwner) {
         RemoteRemapStore.ensureLoaded(context)
         serviceEnabled = AussieKeyService.isEnabled(context)
-        onDispose { RemoteRemapStore.learnCallback = null }
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                serviceEnabled = AussieKeyService.isEnabled(context)
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose {
+            lifecycleOwner.lifecycle.removeObserver(observer)
+            RemoteRemapStore.learnCallback = null
+        }
     }
 
     DialogFrame(onDismiss = onDismiss, width = 760.dp, scroll = true) {
@@ -64,7 +81,7 @@ fun RemoteMapperDialog(
             Column(Modifier.weight(1f)) {
                 Txt(
                     stringResource(R.string.remote_mapper_title).uppercase(),
-                    slab(11.sp, MaterialTheme.colorScheme.primary, 2.4.sp),
+                    labelCaps(11.sp, MaterialTheme.colorScheme.primary, 2.4.sp),
                     maxLines = 1,
                 )
                 Spacer(Modifier.height(4.dp))
@@ -78,10 +95,7 @@ fun RemoteMapperDialog(
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 GhostButton(
                     stringResource(R.string.remote_open_accessibility),
-                    {
-                        AussieKeyService.openAccessibilitySettings(context)
-                        serviceEnabled = AussieKeyService.isEnabled(context)
-                    },
+                    { AussieKeyService.openAccessibilitySettings(context) },
                     glyph = Glyph.Options,
                 )
                 PrimaryButton(
@@ -102,11 +116,16 @@ fun RemoteMapperDialog(
                 onAction = { learning = true },
             )
         } else {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Column(
+                Modifier.padding(horizontal = Space.xs, vertical = Space.xxs),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
                 rules.forEach { rule ->
                     Focusable(
                         modifier = Modifier.fillMaxWidth(),
                         shape = RoundedCornerShape(Radii.md),
+                        focusBorder = MaterialTheme.colorScheme.focus,
+                        scaleTo = FocusScale.row,
                         onClick = { editing = rule },
                     ) {
                         Row(
@@ -169,7 +188,10 @@ fun RemoteMapperDialog(
                 maxLines = 1,
             )
             Spacer(Modifier.height(14.dp))
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Column(
+                Modifier.padding(horizontal = Space.xs, vertical = Space.xxs),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
                 RuleSlotButton(
                     label = "Tap",
                     value = KeyRemapRule.actionLabel(rule.tapAction, installedApps),
@@ -212,15 +234,20 @@ fun RemoteMapperDialog(
         DialogFrame(onDismiss = { pickingSlot = null }, width = 560.dp, scroll = true) {
             Txt(
                 stringResource(R.string.remote_choose_action).uppercase(),
-                slab(11.sp, MaterialTheme.colorScheme.primary, 2.2.sp),
+                labelCaps(11.sp, MaterialTheme.colorScheme.primary, 2.2.sp),
                 maxLines = 1,
             )
             Spacer(Modifier.height(12.dp))
-            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Column(
+                Modifier.padding(horizontal = Space.xs, vertical = Space.xxs),
+                verticalArrangement = Arrangement.spacedBy(Space.xs),
+            ) {
                 KeyRemapRule.BUILTIN_ACTIONS.forEach { (id, label) ->
                     Focusable(
                         modifier = Modifier.fillMaxWidth(),
                         shape = RoundedCornerShape(Radii.sm),
+                        focusBorder = MaterialTheme.colorScheme.focus,
+                        scaleTo = FocusScale.row,
                         onClick = {
                             editing = when (slot) {
                                 ActionSlot.Tap -> activeRule.copy(tapAction = id)
@@ -235,12 +262,14 @@ fun RemoteMapperDialog(
                 }
                 if (installedApps.isNotEmpty()) {
                     Spacer(Modifier.height(8.dp))
-                    Txt("INSTALLED APPS", slab(10.sp, MaterialTheme.colorScheme.muted, 1.8.sp), maxLines = 1)
+                    Txt(stringResource(R.string.remote_mapper_installed_apps), labelCaps(10.sp, MaterialTheme.colorScheme.muted, 1.8.sp), maxLines = 1)
                     installedApps.forEach { app ->
                         val id = KeyRemapRule.PREFIX_APP + app.packageName
                         Focusable(
                             modifier = Modifier.fillMaxWidth(),
                             shape = RoundedCornerShape(Radii.sm),
+                            focusBorder = MaterialTheme.colorScheme.focus,
+                            scaleTo = FocusScale.row,
                             onClick = {
                                 editing = when (slot) {
                                     ActionSlot.Tap -> activeRule.copy(tapAction = id)
@@ -264,6 +293,8 @@ private fun RuleSlotButton(label: String, value: String, onClick: () -> Unit) {
     Focusable(
         modifier = Modifier.fillMaxWidth(),
         shape = RoundedCornerShape(Radii.md),
+        focusBorder = MaterialTheme.colorScheme.focus,
+        scaleTo = FocusScale.row,
         onClick = onClick,
     ) {
         Row(
@@ -282,6 +313,11 @@ private fun LearnKeyDialog(
     onCaptured: (Int, Int) -> Unit,
     onCancel: () -> Unit,
 ) {
+    val cancelFocus = remember { FocusRequester() }
+    LaunchedEffect(Unit) {
+        delay(80)
+        runCatching { cancelFocus.requestFocus() }
+    }
     DisposableEffect(Unit) {
         RemoteRemapStore.learnCallback = { kc, sc -> onCaptured(kc, sc) }
         onDispose { RemoteRemapStore.learnCallback = null }
@@ -318,7 +354,12 @@ private fun LearnKeyDialog(
                 maxLines = 4,
             )
             Spacer(Modifier.height(16.dp))
-            GhostButton(stringResource(R.string.action_cancel), onCancel, glyph = Glyph.Close)
+            GhostButton(
+                stringResource(R.string.action_cancel),
+                onCancel,
+                Modifier.focusRequester(cancelFocus),
+                glyph = Glyph.Close,
+            )
         }
     }
 }

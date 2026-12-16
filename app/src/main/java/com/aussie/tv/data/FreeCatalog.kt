@@ -98,7 +98,7 @@ object FreeCatalog {
             val meta = attempt { MetadataRepository.byImdbId(prefs, imdbId) }.getOrNull()
             if (meta != null) {
                 free = free.copy(
-                    tmdbId = meta.id.toInt(),
+                    tmdbId = meta.id.takeIf { it in 1L..Int.MAX_VALUE.toLong() }?.toInt(),
                     backdropUrl = meta.backdropUrl ?: free.backdropUrl,
                     posterUrl = meta.posterUrl ?: free.posterUrl,
                     genres = meta.genres.ifEmpty { free.genres },

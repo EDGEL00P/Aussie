@@ -65,16 +65,35 @@ object Profiles {
     }
 
     fun add(context: Context, name: String): Profile {
-        val clean = name.trim().ifBlank { "Viewer" }.take(24)
-        val profile = Profile("p" + System.currentTimeMillis().toString(36), clean)
-        save(context, all(context) + profile)
+        val existing = all(context)
+        val unique = uniqueName(name.trim().ifBlank { "Viewer" }.take(24), existing.map { it.name })
+        val profile = Profile(
+            "p" + System.currentTimeMillis().toString(36) + java.util.UUID.randomUUID().toString().take(4),
+            unique,
+        )
+        save(context, existing + profile)
         return profile
     }
 
     fun rename(context: Context, id: String, name: String) {
         val clean = name.trim().take(24)
         if (clean.isBlank()) return
-        save(context, all(context).map { if (it.id == id) it.copy(name = clean) else it })
+        val existing = all(context)
+        val others = existing.filterNot { it.id == id }.map { it.name }
+        val unique = uniqueName(clean, others)
+        save(context, existing.map { if (it.id == id) it.copy(name = unique) else it })
+    }
+
+    private fun uniqueName(wanted: String, taken: Collection<String>): String {
+        val lower = taken.map { it.lowercase() }.toSet()
+        if (wanted.lowercase() !in lower) return wanted
+        var n = 2
+        while (true) {
+            val suffix = " ($n)"
+            val candidate = wanted.take((24 - suffix.length).coerceAtLeast(1)).trimEnd() + suffix
+            if (candidate.lowercase() !in lower) return candidate
+            n++
+        }
     }
 
     /** Removes a profile and its data. Main cannot be removed. */
@@ -146,7 +165,9 @@ object Profiles {
             if (':' in it) it else "$it:${RemoteServer.PORT}"
         }
         val pin = parts[1]
-        val json = Net.get("http://$host/profiles?pin=${java.net.URLEncoder.encode(pin, "UTF-8")}", timeoutMs = 8_000)
+        // RemoteServer serves /profiles on POST only, and the pin goes in the body:
+        // a URL that carries a credential is a secret (decisions.md).
+        val json = Net.postForm("http://$host/profiles", mapOf("pin" to pin), timeoutMs = 8_000)
         return importBundle(context, json)
     }
 
@@ -162,10 +183,16 @@ object Profiles {
         val zap = app.getSharedPreferences(ZAP, Context.MODE_PRIVATE).edit()
         val reminders = app.getSharedPreferences(REMINDERS, Context.MODE_PRIVATE)
         val remindersEdit = reminders.edit()
-        for (i in 0 until incoming.length()) {
+        var imported = 0
+        for (i in 0 until minOf(incoming.length(), 50)) {
             val o = incoming.optJSONObject(i) ?: continue
             val id = o.strOrNull("id") ?: continue
-            val name = o.strOrNull("name") ?: "Viewer"
+            // The local Main keeps its name: a peer cannot rename this box's profile.
+            val name = if (id == MAIN) {
+                list.firstOrNull { it.id == MAIN }?.name ?: "Main"
+            } else {
+                o.strOrNull("name") ?: "Viewer"
+            }
             val at = list.indexOfFirst { it.id == id }
             if (at >= 0) list[at] = Profile(id, name) else list += Profile(id, name)
             val favs = o.optJSONArray("favourites")
@@ -177,11 +204,12 @@ object Profiles {
             o.strOrNull("last")?.let { zap.putString("last:$id", it) }
             o.strOrNull("previous")?.let { zap.putString("previous:$id", it) }
             o.optJSONArray("reminders")?.let { remindersEdit.putString("list:$id", it.toString()) }
+            imported++
         }
         zap.apply()
         remindersEdit.apply()
         save(context, list)
         runCatching { ReminderStore(app).rearm() }
-        return incoming.length()
+        return imported
     }
 }

@@ -16,6 +16,7 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
@@ -47,9 +48,11 @@ import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.aussie.tv.R
 import com.aussie.tv.data.AppState
 import com.aussie.tv.data.Channel
 import com.aussie.tv.data.ChannelGuide
@@ -96,9 +99,10 @@ class GuideBack {
     fun backToNow(): Boolean = step?.invoke() == true
 }
 private const val SLOTS = 5
-private val CHANNEL_COL = 232.dp
-private val ROW_HEIGHT = 68.dp
-private val INFO_HEIGHT = Overlay.line
+private val CHANNEL_COL = TvLayout.guideChannelCol
+private val ROW_HEIGHT = TvLayout.guideRowHeight
+/** The strip under the grid: two lines, what the block is and what it is about. */
+private val INFO_HEIGHT = Overlay.row
 
 @Composable
 fun GuideView(
@@ -208,16 +212,20 @@ fun GuideView(
 
     // When opened over live video (or with an active channel), scroll to the watching channel.
     val activeChannelId = state.player?.channelId ?: state.lastLiveChannelId
+    var scrolledTo by remember { mutableStateOf<String?>(null) }
     LaunchedEffect(overlay, activeChannelId, rows.size) {
+        if (!overlay) scrolledTo = null
         val targetId = activeChannelId ?: return@LaunchedEffect
+        if (scrolledTo == targetId) return@LaunchedEffect
         val idx = rows.indexOfFirst { it.channel.id == targetId }
         if (idx >= 0) {
             listState.scrollToItem((idx - 1).coerceAtLeast(0))
+            scrolledTo = targetId
         }
     }
 
     fun visible(entry: ChannelGuide): List<Program> =
-        entry.programs.filter { it.stop > windowStart && it.start < windowEnd }
+        entry.programs.filter { (minOf(it.stop, windowEnd) - maxOf(it.start, windowStart)) >= 60_000L }
 
     /** The cell of [row] at [anchor]: what is on then, else what follows, else the last. */
     fun cellKey(row: ChannelGuide, anchor: Long): String {
@@ -279,8 +287,10 @@ fun GuideView(
                 ?.let { entry.channel to it }
         }
     }
-    val info = if (focusedChannel != null && focusedProgram != null) {
-        focusedChannel!! to focusedProgram!!
+    val focusedCh = focusedChannel
+    val focusedProg = focusedProgram
+    val info: Pair<Channel, Program>? = if (focusedCh != null && focusedProg != null) {
+        focusedCh to focusedProg
     } else {
         fallback
     }
@@ -300,11 +310,12 @@ fun GuideView(
         if (!focusCell(cellKey(rows[index], anchor))) pendingFocus = null
     }
 
-    // Opened over live video, the ring starts on the first station's first block.
-    LaunchedEffect(overlay, rows.firstOrNull()?.channel?.id) {
+    // Opened over live video, the ring starts on the watched station, or the first.
+    LaunchedEffect(overlay, rows.firstOrNull()?.channel?.id, activeChannelId) {
         if (!overlay) return@LaunchedEffect
-        val first = rows.firstOrNull() ?: return@LaunchedEffect
-        focusCell(cellKey(first, windowStart))
+        val target = rows.firstOrNull { it.channel.id == activeChannelId } ?: rows.firstOrNull()
+            ?: return@LaunchedEffect
+        focusCell(cellKey(target, windowStart))
     }
 
     Column(modifier) {
@@ -313,9 +324,9 @@ fun GuideView(
                 Modifier.fillMaxWidth().height(Overlay.compactRow),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Txt("Guide", slab(11.sp, MaterialTheme.colorScheme.primary, 2.4.sp), maxLines = 1)
+                Txt(stringResource(R.string.guide_title), labelCaps(11.sp, MaterialTheme.colorScheme.primary, 2.4.sp), maxLines = 1)
                 Spacer(Modifier.weight(1f))
-                Txt("Press Back to close", cond(10.sp, MaterialTheme.colorScheme.onSurfaceVariant, 2.sp), maxLines = 1)
+                Txt(stringResource(R.string.guide_back_hint), cond(10.sp, MaterialTheme.colorScheme.onSurfaceVariant, 2.sp), maxLines = 1)
             }
         }
         // The day steps sit in the ruler's own left cell. A 34 dp toolbar of its own
@@ -324,7 +335,7 @@ fun GuideView(
             windowStart = windowStart,
             nowMs = nowMs,
             nowFraction = nowFraction,
-            label = if (offsetMinutes == 0L) "NOW" else guideDayLabel(windowStart),
+            label = if (offsetMinutes == 0L) stringResource(R.string.guide_now) else guideDayLabel(windowStart),
             shifted = offsetMinutes != 0L,
             onEarlier = { step(-30) },
             onNow = { offsetMinutes = 0L },
@@ -333,7 +344,7 @@ fun GuideView(
         Spacer(Modifier.height(Space.xxs))
         if (state.guideLoading && state.guide.isEmpty()) {
             LoadingPanel(
-                title = "Loading Guide",
+                title = stringResource(R.string.guide_loading),
                 source = "XMLTV",
                 onRetry = {
                     val iptvData = state.iptv
@@ -344,7 +355,7 @@ fun GuideView(
             )
         } else if (rows.all { it.programs.isEmpty() }) {
             EmptyPanel(
-                title = if (sportsOnly) "No Sports Listings" else "No Guide Data",
+                title = stringResource(if (sportsOnly) R.string.guide_no_sports else R.string.guide_no_data),
                 message = if (sportsOnly) {
                     "No sports programmes are scheduled on these channels in the next few hours."
                 } else {
@@ -378,7 +389,7 @@ fun GuideView(
                 verticalArrangement = Arrangement.spacedBy(3.dp),
             ) {
                 itemsIndexed(
-                    rows,
+                    rows.distinctBy { it.channel.id },
                     key = { _, entry -> entry.channel.id },
                 ) { index, entry ->
                     GuideRow(
@@ -401,7 +412,10 @@ fun GuideView(
                     )
                 }
             }
-            InfoStrip(info = info)
+            val next = info?.let { (channel, program) ->
+                byId[channel.id]?.programs.orEmpty().firstOrNull { it.start >= program.stop }
+            }
+            InfoStrip(info, next, nowMs)
         }
     }
 
@@ -442,7 +456,7 @@ fun GuideView(
     if (logoEdit != null) {
         val saved = ChannelLogoStore.parse(prefs.channelLogos)[logoEdit.id].orEmpty()
         TextInputDialog(
-            title = "CHANNEL LOGO",
+            title = stringResource(R.string.guide_channel_logo),
             hint = "https://example.com/logo.png - leave blank for the provider logo",
             initial = saved,
             onDismiss = { logoChannel = null },
@@ -466,8 +480,9 @@ private fun StepButton(label: String, onClick: () -> Unit) {
         modifier = Modifier.height(28.dp),
         shape = RoundedCornerShape(Radii.md),
         baseBorder = MaterialTheme.colorScheme.outlineVariant,
+        focusBorder = MaterialTheme.colorScheme.focus,
         background = MaterialTheme.colorScheme.background.copy(alpha = 0.35f),
-        scaleTo = 1.04f,
+        scaleTo = FocusScale.chip,
         onClick = onClick,
     ) {
         Box(
@@ -513,7 +528,7 @@ private fun TimeRuler(
             // name; the buttons keep their width.
             Txt(
                 label,
-                slab(11.sp, if (shifted) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.secondary, 2.sp),
+                labelCaps(11.sp, if (shifted) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.secondary, 2.sp),
                 modifier = Modifier.weight(1f),
                 maxLines = 1,
             )
@@ -551,7 +566,7 @@ private fun TimeRuler(
                                 .background(MaterialTheme.colorScheme.secondary.copy(alpha = 0.18f), RoundedCornerShape(Radii.xs))
                                 .padding(horizontal = Space.xxs, vertical = 2.dp),
                         ) {
-                            Txt("NOW", cond(11.sp, MaterialTheme.colorScheme.secondary, 1.4.sp), maxLines = 1)
+                            Txt(stringResource(R.string.guide_now), cond(11.sp, MaterialTheme.colorScheme.secondary, 1.4.sp), maxLines = 1)
                         }
                     }
                 }
@@ -590,7 +605,7 @@ private fun GuideRow(
     onVertical: (Long, Boolean) -> Boolean,
 ) {
     val now = entry.programs.firstOrNull { nowMs >= it.start && nowMs < it.stop }
-    val blocks = entry.programs.filter { it.stop > windowStart && it.start < windowEnd }
+    val blocks = entry.programs.filter { (minOf(it.stop, windowEnd) - maxOf(it.start, windowStart)) >= 60_000L }
 
     Row(Modifier.fillMaxWidth().height(ROW_HEIGHT)) {
         Row(
@@ -614,13 +629,16 @@ private fun GuideRow(
                 )
                 Txt(
                     now?.title ?: entry.channel.group.uppercase(),
-                    slab(11.sp, if (now != null) MaterialTheme.colorScheme.secondary else MaterialTheme.colorScheme.onSurfaceVariant, 1.2.sp),
+                    labelCaps(11.sp, if (now != null) MaterialTheme.colorScheme.secondary else MaterialTheme.colorScheme.onSurfaceVariant, 1.2.sp),
                     maxLines = 1,
                 )
             }
         }
 
         Box(Modifier.weight(1f).fillMaxHeight()) {
+            // Resolved here: the empty cell is used inside key and focus lambdas, which are
+            // not composable and so cannot read a resource themselves.
+            val noListing = stringResource(R.string.guide_no_listing)
             Row(Modifier.fillMaxSize(), horizontalArrangement = Arrangement.spacedBy(3.dp)) {
                 if (blocks.isEmpty()) {
                     NoListingCell(
@@ -628,8 +646,16 @@ private fun GuideRow(
                             .weight(1f)
                             .fillMaxHeight()
                             .focusRequester(cellRequester("${entry.channel.id}:0", registry))
-                            .onFocusChanged { if (it.isFocused) onFocusCell(emptyProgram(windowStart, windowEnd)) },
-                        onClick = { onPick(emptyProgram(windowStart, windowEnd)) },
+                            .onFocusChanged { if (it.isFocused) onFocusCell(emptyProgram(windowStart, windowEnd, noListing)) }
+                            .onPreviewKeyEvent { event ->
+                                val vertical = event.key == Key.DirectionUp || event.key == Key.DirectionDown
+                                if (event.type == KeyEventType.KeyDown && vertical) {
+                                    onVertical(windowStart + 1, event.key == Key.DirectionUp)
+                                } else {
+                                    false
+                                }
+                            },
+                        onClick = { onPick(emptyProgram(windowStart, windowEnd, noListing)) },
                     )
                 } else {
                     // Lay the row on the clock: a hole is a block too, and overlapping
@@ -718,13 +744,13 @@ private fun ProgrammeCell(
             isSport -> MaterialTheme.colorScheme.primary.copy(alpha = 0.35f)
             else -> MaterialTheme.colorScheme.outlineVariant
         },
-        focusBorder = MaterialTheme.colorScheme.primary,
+        focusBorder = MaterialTheme.colorScheme.focus,
         background = when {
             live -> MaterialTheme.colorScheme.secondary.copy(alpha = 0.12f)
             ended && !replay -> MaterialTheme.colorScheme.surfaceContainer.copy(alpha = 0.50f)
             else -> MaterialTheme.colorScheme.surfaceContainer.copy(alpha = 0.86f)
         },
-        scaleTo = 1.02f,
+        scaleTo = FocusScale.none,
         onClick = onPick,
     ) {
         Column(
@@ -734,7 +760,7 @@ private fun ProgrammeCell(
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Txt(
                     "${hhmm(program.start)} - ${hhmm(program.stop)}",
-                    slab(11.sp, if (live) MaterialTheme.colorScheme.secondary else MaterialTheme.colorScheme.muted, 0.8.sp),
+                    labelCaps(11.sp, if (live) MaterialTheme.colorScheme.secondary else MaterialTheme.colorScheme.muted, 0.8.sp),
                     maxLines = 1,
                 )
                 Spacer(Modifier.weight(1f))
@@ -747,7 +773,7 @@ private fun ProgrammeCell(
             }
             Txt(
                 program.title,
-                cond(13.sp, if (ended && !replay) MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.70f) else MaterialTheme.colorScheme.onSurface, 0.4.sp),
+                cond(13.sp, if (ended && !replay) MaterialTheme.colorScheme.muted else MaterialTheme.colorScheme.onSurface, 0.4.sp),
                 maxLines = 2,
             )
             if (live) {
@@ -767,7 +793,7 @@ private fun ProgrammeCell(
 @Composable
 private fun RowScope.GapCell(minutes: Long) {
     // Read once here: a Canvas body is a DrawScope, not a composable.
-    val hatch = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.40f)
+    val hatch = MaterialTheme.colorScheme.outlineVariant
     Box(
         Modifier
             .weight(minutes.toFloat())
@@ -796,53 +822,94 @@ private fun NoListingCell(modifier: Modifier, onClick: () -> Unit) {
         modifier = modifier,
         shape = RoundedCornerShape(Radii.md),
         baseBorder = MaterialTheme.colorScheme.outlineVariant,
+        focusBorder = MaterialTheme.colorScheme.focus,
         background = MaterialTheme.colorScheme.background.copy(alpha = 0.26f),
-        scaleTo = 1.0f,
+        scaleTo = FocusScale.none,
         onClick = onClick,
     ) {
         Box(Modifier.fillMaxSize().padding(horizontal = Space.xs), contentAlignment = Alignment.CenterStart) {
-            Txt("No listing available", slab(11.sp, MaterialTheme.colorScheme.muted, 1.6.sp), maxLines = 1)
+            Txt(stringResource(R.string.guide_no_listing), labelCaps(11.sp, MaterialTheme.colorScheme.muted, 1.6.sp), maxLines = 1)
         }
     }
 }
 
-/** One line under the grid: what the focused block is, and when. */
+/**
+ * Two lines under the grid: what the focused block is and when, then what it is
+ * about. A live block shows how far through it is; any other shows what follows.
+ */
 @Composable
-private fun InfoStrip(info: Pair<Channel, Program>?) {
-    Row(
+private fun InfoStrip(info: Pair<Channel, Program>?, next: Program?, nowMs: Long) {
+    Column(
         Modifier
             .fillMaxWidth()
             .height(INFO_HEIGHT)
             .background(Brush.horizontalGradient(listOf(MaterialTheme.colorScheme.background.copy(alpha = 0.62f), MaterialTheme.colorScheme.surfaceContainer.copy(alpha = 0.55f))), RoundedCornerShape(Radii.md))
-            .padding(horizontal = Space.sm),
-        verticalAlignment = Alignment.CenterVertically,
+            .padding(horizontal = Space.sm, vertical = Space.xxs),
+        verticalArrangement = Arrangement.Center,
     ) {
         if (info == null) {
-            Txt("Select a programme to view details", slab(11.sp, MaterialTheme.colorScheme.muted, 1.8.sp), maxLines = 1)
-            return@Row
+            Txt(stringResource(R.string.guide_select_programme), labelCaps(11.sp, MaterialTheme.colorScheme.muted, 1.8.sp), maxLines = 1)
+            return@Column
         }
         val (channel, program) = info
-        ChannelLogo(channel, Modifier.size(32.dp), RoundedCornerShape(Radii.sm))
-        Spacer(Modifier.width(Space.xs))
-        Txt(
-            program.title,
-            cond(15.sp, MaterialTheme.colorScheme.onSurface, 0.6.sp),
-            modifier = Modifier.weight(1f),
-            maxLines = 1,
-        )
-        Spacer(Modifier.width(Space.sm))
-        Txt(
-            "${hhmm(program.start)} - ${hhmm(program.stop)}   -   ${channel.name}",
-            slab(11.sp, MaterialTheme.colorScheme.onSurfaceVariant, 1.2.sp),
-            maxLines = 1,
-        )
-        Spacer(Modifier.width(Space.sm))
-        Txt("Press OK for details", cond(10.sp, MaterialTheme.colorScheme.primary, 2.sp), maxLines = 1)
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            ChannelLogo(channel, Modifier.size(24.dp), RoundedCornerShape(Radii.sm))
+            Spacer(Modifier.width(Space.xs))
+            Txt(
+                program.title,
+                cond(15.sp, MaterialTheme.colorScheme.onSurface, 0.6.sp),
+                modifier = Modifier.weight(1f),
+                maxLines = 1,
+            )
+            Spacer(Modifier.width(Space.sm))
+            Txt(
+                "${hhmm(program.start)} - ${hhmm(program.stop)}   -   ${channel.name}",
+                labelCaps(11.sp, MaterialTheme.colorScheme.onSurfaceVariant, 1.2.sp),
+                maxLines = 1,
+            )
+        }
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            val synopsis = program.description.ifBlank { channel.group.uppercase() }
+            Txt(synopsis, body(12.sp, MaterialTheme.colorScheme.muted), modifier = Modifier.weight(1f), maxLines = 1)
+            Spacer(Modifier.width(Space.sm))
+            if (nowMs >= program.start && nowMs < program.stop) {
+                val fraction = ((nowMs - program.start).toFloat() / (program.stop - program.start).coerceAtLeast(1))
+                    .coerceIn(0f, 1f)
+                Box(
+                    Modifier
+                        .width(72.dp)
+                        .height(3.dp)
+                        .background(MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(2.dp)),
+                ) {
+                    Box(
+                        Modifier
+                            .fillMaxWidth(fraction)
+                            .height(3.dp)
+                            .background(MaterialTheme.colorScheme.secondary, RoundedCornerShape(2.dp)),
+                    )
+                }
+                Spacer(Modifier.width(Space.xs))
+                Txt(
+                    "${((program.stop - nowMs) / 60_000L).coerceAtLeast(1L)} MIN LEFT",
+                    labelCaps(10.sp, MaterialTheme.colorScheme.secondary, 1.4.sp),
+                    maxLines = 1,
+                )
+            } else if (next != null) {
+                Txt(
+                    "NEXT ${hhmm(next.start)}   ${next.title}",
+                    labelCaps(10.sp, MaterialTheme.colorScheme.muted, 1.2.sp),
+                    modifier = Modifier.widthIn(max = 200.dp),
+                    maxLines = 1,
+                )
+            }
+            Spacer(Modifier.width(Space.sm))
+            Txt(stringResource(R.string.guide_press_ok), cond(10.sp, MaterialTheme.colorScheme.primary, 2.sp), maxLines = 1)
+        }
     }
 }
 
-private fun emptyProgram(start: Long, stop: Long): Program =
-    Program(title = "No listing available", description = "", start = start, stop = stop)
+private fun emptyProgram(start: Long, stop: Long, label: String): Program =
+    Program(title = label, description = "", start = start, stop = stop)
 
 /** Focused programme as a full sheet: time, sport, synopsis and what is next. */
 @Composable
@@ -883,7 +950,7 @@ private fun ProgrammeSheet(
             Spacer(Modifier.width(Overlay.gap))
             Txt(
                 "${hhmm(program.start)} - ${hhmm(program.stop)}   -   ${channel.name}",
-                slab(10.sp, MaterialTheme.colorScheme.onSurfaceVariant, 1.6.sp),
+                labelCaps(10.sp, MaterialTheme.colorScheme.onSurfaceVariant, 1.6.sp),
                 maxLines = 1,
             )
         }
@@ -901,7 +968,7 @@ private fun ProgrammeSheet(
             Spacer(Modifier.height(Space.xs))
             Txt(
                 listOfNotNull(sport.badge, sport.teams?.takeIf { it.isNotBlank() }).joinToString("  -  "),
-                slab(11.sp, MaterialTheme.colorScheme.primary, 1.8.sp),
+                labelCaps(11.sp, MaterialTheme.colorScheme.primary, 1.8.sp),
                 maxLines = 1,
             )
         }
@@ -913,21 +980,21 @@ private fun ProgrammeSheet(
         )
         if (next != null) {
             Spacer(Modifier.height(Overlay.gap))
-            Txt("Next: ${hhmm(next.start)}   ${next.title}", slab(11.sp, MaterialTheme.colorScheme.muted, 1.4.sp), maxLines = 1)
+            Txt(stringResource(R.string.guide_next_prefix, hhmm(next.start), next.title), labelCaps(11.sp, MaterialTheme.colorScheme.muted, 1.4.sp), maxLines = 1)
         }
         Spacer(Modifier.height(Overlay.pad))
         Row(horizontalArrangement = Arrangement.spacedBy(Overlay.gap)) {
             if (onReplay != null) {
                 // Ended: replay it. Live: start it over. Both come from the archive.
-                PrimaryButton(if (live) "Start over" else "Watch from start", onReplay, glyph = Glyph.Play)
-                GhostButton("Watch live", onWatch, glyph = Glyph.Live)
+                PrimaryButton(stringResource(if (live) R.string.guide_start_over else R.string.guide_watch_from_start), onReplay, glyph = Glyph.Play)
+                GhostButton(stringResource(R.string.guide_watch_live), onWatch, glyph = Glyph.Live)
             } else {
-                PrimaryButton("Watch channel", onWatch, glyph = Glyph.Play)
+                PrimaryButton(stringResource(R.string.guide_watch_channel), onWatch, glyph = Glyph.Play)
             }
             if (nowMs < program.start) {
-                GhostButton(if (reminderSet) "Reminder set" else "Set reminder", onRemind, glyph = if (reminderSet) Glyph.CheckCircle else Glyph.Bell)
+                GhostButton(stringResource(if (reminderSet) R.string.guide_reminder_set else R.string.guide_set_reminder), onRemind, glyph = if (reminderSet) Glyph.CheckCircle else Glyph.Bell)
             }
-            GhostButton("Change logo", onLogo, glyph = Glyph.Picture)
+            GhostButton(stringResource(R.string.guide_change_logo), onLogo, glyph = Glyph.Picture)
             BackButton(onClose)
         }
     }

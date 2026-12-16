@@ -77,8 +77,16 @@ object TubeAuth {
             val bundle = if (onPage == null) {
                 val src = BASE_JS_SRC_1.find(page)?.groupValues?.get(1)
                     ?: BASE_JS_SRC_2.find(page)?.groupValues?.get(1)
-                if (src == null) null else attempt {
-                    Net.get(src.unescape(), mapOf("User-Agent" to UA_TV_TIZEN), timeoutMs = 30_000)
+                val resolvedSrc = src?.unescape()?.let { raw ->
+                    when {
+                        raw.startsWith("http://", true) || raw.startsWith("https://", true) -> raw
+                        raw.startsWith("//") -> "https:$raw"
+                        raw.startsWith("/") -> "https://www.youtube.com$raw"
+                        else -> "https://www.youtube.com/$raw"
+                    }
+                }
+                if (resolvedSrc == null) null else attempt {
+                    Net.get(resolvedSrc, mapOf("User-Agent" to UA_TV_TIZEN), timeoutMs = 30_000)
                 }.getOrNull()
             } else null
             (onPage ?: bundle?.let { extractClient(it) })?.let { (id, secret) ->
@@ -242,35 +250,44 @@ object TubeAuth {
     class OAuthRejectedException(message: String) : Exception(message)
 
     private val PERMANENT_REFRESH =
-        setOf("invalid_grant", "invalid_client", "unauthorized_client", "invalid_scope")
+        setOf("invalid_grant", "unauthorized_client", "invalid_scope")
 
     /** Exchanges a refresh token for (accessToken, expiresInSeconds), or null to retry later. */
     suspend fun accessToken(refreshToken: String): Pair<String, Long>? = withContext(Dispatchers.IO) {
-        val oauth = resolveClient() ?: return@withContext null
-        val body = try {
-            oauthPost(
-                OAUTH_TOKEN,
-                mapOf(
-                    "client_id" to oauth.id,
-                    "client_secret" to oauth.secret,
-                    "refresh_token" to refreshToken,
-                    "grant_type" to "refresh_token",
-                ),
-            )
-        } catch (e: HttpStatusException) {
-            val err = errorOf(e.detail)
-            if (err == "invalid_client") cached = null
-            // Only Google's named permanent errors end the stored grant; a 4xx from a
-            // rate limit or a bad form leaves the refresh token in place for a later try.
-            if (err in PERMANENT_REFRESH) throw OAuthRejectedException("token refresh $err")
-            return@withContext null
-        } catch (cancel: CancellationException) {
-            throw cancel
-        } catch (e: Exception) {
-            return@withContext null
+        // Retry once on invalid_client after re-scraping the TV client credentials,
+        // so a rotated YouTube TV secret never wipes out a valid user refresh token.
+        for (attemptIdx in 0..1) {
+            val oauth = resolveClient() ?: return@withContext null
+            val body = try {
+                oauthPost(
+                    OAUTH_TOKEN,
+                    mapOf(
+                        "client_id" to oauth.id,
+                        "client_secret" to oauth.secret,
+                        "refresh_token" to refreshToken,
+                        "grant_type" to "refresh_token",
+                    ),
+                )
+            } catch (e: HttpStatusException) {
+                val err = errorOf(e.detail)
+                if (err == "invalid_client") {
+                    cached = null
+                    if (attemptIdx == 0) continue
+                    return@withContext null
+                }
+                // Only Google's named permanent errors end the stored grant; a 4xx from a
+                // rate limit or a bad form leaves the refresh token in place for a later try.
+                if (err in PERMANENT_REFRESH) throw OAuthRejectedException("token refresh $err")
+                return@withContext null
+            } catch (cancel: CancellationException) {
+                throw cancel
+            } catch (e: Exception) {
+                return@withContext null
+            }
+            val o = runCatching { JSONObject(body) }.getOrNull() ?: return@withContext null
+            val token = o.strOrNull("access_token") ?: return@withContext null
+            return@withContext token to o.optLong("expires_in", 3600L).coerceAtLeast(300L)
         }
-        val o = runCatching { JSONObject(body) }.getOrNull() ?: return@withContext null
-        val token = o.strOrNull("access_token") ?: return@withContext null
-        token to o.optLong("expires_in", 3600L).coerceAtLeast(300L)
+        null
     }
 }

@@ -12,7 +12,6 @@ import com.aussie.tv.data.SettingsStore
 object DebugSeed {
 
     val weatherFailure: Boolean = false
-    val tubeAuthFailure: Boolean = false
     val sportsSegment: String? = null
     val liveSegment: String? = null
     val tubePage: String? = null

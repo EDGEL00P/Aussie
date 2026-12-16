@@ -8,7 +8,9 @@ import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -23,8 +25,10 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -44,6 +48,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.Dp
@@ -51,16 +56,6 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.delay
 import java.util.Locale
-
-/*
- * The player chrome is neutral on purpose: black scrims, white type, one white
- * focus ring. It sits over someone's film, so the shop colours stay outside.
- * The full-screen player, multiview and the YouTube overlay all draw from here,
- * so a dock, a sheet and a spinner look the same everywhere.
- */
-internal val INK = Color(0xFF070707)
-internal val PAPER = Color(0xFFFFFFFF)
-internal val PAPER_DIM = Color(0xFFB8B8B8)
 
 /**
  * A dock control: one icon in a disc. The disc fills white and the icon goes
@@ -75,15 +70,27 @@ fun PlayerIconButton(
     onClick: () -> Unit,
 ) {
     var focused by remember { mutableStateOf(false) }
-    val shape = RoundedCornerShape(50)
-    val tint = if (focused) Color.Black else PAPER
+    val hoverFocus = remember { FocusRequester() }
+    val interaction = remember { MutableInteractionSource() }
+    val context = LocalContext.current
+    val soundsOn = LocalClickSounds.current
+    val tint = if (focused) Color.Black else PlayerPaper
     Box(
         modifier
             .size(size)
-            .clip(shape)
-            .background(if (focused) PAPER else Color.White.copy(alpha = 0.12f))
-            .onFocusChanged { focused = it.isFocused }
-            .clickable(onClick = onClick)
+            .focusRequester(hoverFocus)
+            .pointerHoverFocus(hoverFocus)
+            .clip(CircleShape)
+            .background(if (focused) PlayerPaper else MaterialTheme.colorScheme.outlineVariant)
+            .onFocusChanged {
+                val now = it.isFocused
+                if (now && !focused) UiFeedback.playFocusMove(context, soundsOn)
+                focused = now
+            }
+            .clickable(interactionSource = interaction, indication = null) {
+                UiFeedback.playClick(context, soundsOn)
+                onClick()
+            }
             .semantics { contentDescription = label },
         contentAlignment = Alignment.Center,
     ) {
@@ -100,15 +107,28 @@ fun ChromeButton(
     onClick: () -> Unit,
 ) {
     var focused by remember { mutableStateOf(false) }
+    val hoverFocus = remember { FocusRequester() }
+    val interaction = remember { MutableInteractionSource() }
+    val context = LocalContext.current
+    val soundsOn = LocalClickSounds.current
     val shape = RoundedCornerShape(Radii.sm)
-    val tint = if (focused) Color.Black else PAPER
+    val tint = if (focused) Color.Black else PlayerPaper
     Row(
         modifier
             .height(48.dp)
+            .focusRequester(hoverFocus)
+            .pointerHoverFocus(hoverFocus)
             .clip(shape)
-            .background(if (focused) PAPER else Color.White.copy(alpha = 0.12f))
-            .onFocusChanged { focused = it.isFocused }
-            .clickable(onClick = onClick)
+            .background(if (focused) PlayerPaper else MaterialTheme.colorScheme.outlineVariant)
+            .onFocusChanged {
+                val now = it.isFocused
+                if (now && !focused) UiFeedback.playFocusMove(context, soundsOn)
+                focused = now
+            }
+            .clickable(interactionSource = interaction, indication = null) {
+                UiFeedback.playClick(context, soundsOn)
+                onClick()
+            }
             .padding(horizontal = Overlay.pad),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -135,7 +155,7 @@ fun PlayerSpinner(modifier: Modifier = Modifier, size: Dp = 48.dp) {
         val inset = stroke / 2f
         val arcSize = Size(this.size.width - stroke, this.size.height - stroke)
         drawArc(
-            color = PAPER.copy(alpha = 0.16f),
+            color = PlayerPaper.copy(alpha = 0.16f),
             startAngle = 0f,
             sweepAngle = 360f,
             useCenter = false,
@@ -144,7 +164,7 @@ fun PlayerSpinner(modifier: Modifier = Modifier, size: Dp = 48.dp) {
             style = Stroke(width = stroke, cap = StrokeCap.Round),
         )
         drawArc(
-            color = PAPER,
+            color = PlayerPaper,
             startAngle = -90f,
             sweepAngle = 84f,
             useCenter = false,
@@ -186,11 +206,6 @@ fun PlayerSheet(
                 .width(460.dp)
                 .graphicsLayer { translationX = size.width * slide }
                 .background(Color.Black.copy(alpha = 0.96f))
-                // The rows own the ring. The scroll container never takes focus:
-                // the player sends the ring back to the first row when a
-                // direction has no neighbour.
-                .focusProperties { canFocus = false }
-                .verticalScroll(rememberScrollState())
                 .padding(horizontal = Overlay.edgeH, vertical = Overlay.panel),
         ) {
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
@@ -198,7 +213,17 @@ fun PlayerSheet(
                 PlayerIconButton(Glyph.Close, "Close", size = 40.dp, onClick = onClose)
             }
             Spacer(Modifier.height(Overlay.pad))
-            content()
+            Column(
+                Modifier
+                    .weight(1f)
+                    .fillMaxWidth()
+                    // The rows own the ring. The scroll container never takes focus:
+                    // the player sends the ring back to the first row when a
+                    // direction has no neighbour.
+                    .focusProperties { canFocus = false }
+                    .verticalScroll(rememberScrollState()),
+                content = content,
+            )
         }
     }
 }
@@ -206,15 +231,15 @@ fun PlayerSheet(
 /** The heading of a sheet: a label, a line of help, then a hairline. */
 @Composable
 fun PanelHeader(title: String, subtitle: String) {
-    Txt(title.uppercase(Locale.US), cond(14.sp, PAPER, 2.4.sp), maxLines = 1)
+    Txt(title.uppercase(Locale.US), cond(14.sp, PlayerPaper, 2.4.sp), maxLines = 1)
     Spacer(Modifier.height(Space.xs))
-    Txt(subtitle, body(18.sp, PAPER_DIM), maxLines = 3)
+    Txt(subtitle, body(18.sp, PlayerPaperDim), maxLines = 3)
     Spacer(Modifier.height(Overlay.pad))
-    Box(Modifier.fillMaxWidth().height(1.dp).background(Color.White.copy(alpha = 0.12f)))
+    Box(Modifier.fillMaxWidth().height(1.dp).background(MaterialTheme.colorScheme.outlineVariant))
     Spacer(Modifier.height(Space.xs))
 }
 
-/** One line of a sheet. Focus paints it white; a selection is a quiet tint. */
+/** One line of a sheet. Focus draws a crisp white ring; a selection is a quiet tint. */
 @Composable
 fun SheetRow(
     label: String,
@@ -224,33 +249,52 @@ fun SheetRow(
     onClick: () -> Unit = {},
 ) {
     var focused by remember { mutableStateOf(false) }
+    val hoverFocus = remember { FocusRequester() }
+    val interaction = remember { MutableInteractionSource() }
+    val context = LocalContext.current
+    val soundsOn = LocalClickSounds.current
+    val shape = RoundedCornerShape(Radii.sm)
     Row(
         modifier
             .fillMaxWidth()
             .height(Overlay.row)
-            .clip(RoundedCornerShape(Radii.sm))
+            .focusRequester(hoverFocus)
+            .pointerHoverFocus(hoverFocus)
+            .clip(shape)
             .background(
                 when {
-                    focused -> Color.White.copy(alpha = 0.16f)
-                    selected -> Color.White.copy(alpha = 0.08f)
+                    focused -> MaterialTheme.colorScheme.outline
+                    selected -> MaterialTheme.colorScheme.outlineVariant
                     else -> Color.Transparent
                 },
             )
-            .onFocusChanged { focused = it.isFocused }
-            .clickable(onClick = onClick)
+            .border(
+                if (focused) 2.dp else 1.dp,
+                if (focused) MaterialTheme.colorScheme.focus else Color.Transparent,
+                shape,
+            )
+            .onFocusChanged {
+                val now = it.isFocused
+                if (now && !focused) UiFeedback.playFocusMove(context, soundsOn)
+                focused = now
+            }
+            .clickable(interactionSource = interaction, indication = null) {
+                UiFeedback.playClick(context, soundsOn)
+                onClick()
+            }
             .padding(horizontal = Overlay.pad),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Txt(
             label,
-            body(21.sp, if (selected || focused) PAPER else PAPER_DIM),
+            body(21.sp, if (selected || focused) PlayerPaper else PlayerPaperDim),
             modifier = Modifier.weight(1f),
             maxLines = 1,
         )
         if (value != null) {
             Txt(
                 value.uppercase(Locale.US),
-                cond(12.sp, if (focused || selected) PAPER else PAPER_DIM, 1.6.sp),
+                cond(12.sp, if (focused || selected) PlayerPaper else PlayerPaperDim, 1.6.sp),
                 maxLines = 1,
             )
         }
@@ -258,7 +302,38 @@ fun SheetRow(
     Spacer(Modifier.height(2.dp))
 }
 
-/** A row of choices in a sheet: the chosen one is white with black type. */
+/** A read-only sheet line: facts, not buttons. No ring, no focus, no click. */
+@Composable
+fun SheetInfoRow(
+    label: String,
+    value: String? = null,
+    modifier: Modifier = Modifier,
+) {
+    Row(
+        modifier
+            .fillMaxWidth()
+            .height(Overlay.row)
+            .padding(horizontal = Overlay.pad),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Txt(
+            label,
+            body(21.sp, PlayerPaperDim),
+            modifier = Modifier.weight(1f),
+            maxLines = 1,
+        )
+        if (value != null) {
+            Txt(
+                value.uppercase(Locale.US),
+                cond(12.sp, PlayerPaperDim, 1.6.sp),
+                maxLines = 1,
+            )
+        }
+    }
+    Spacer(Modifier.height(2.dp))
+}
+
+/** A row of choices in a sheet: focused fills white with black type, active stays outlined. */
 @Composable
 fun SheetTabs(
     options: List<String>,
@@ -266,30 +341,53 @@ fun SheetTabs(
     firstFocus: FocusRequester? = null,
     onSelect: (String) -> Unit,
 ) {
+    val context = LocalContext.current
+    val soundsOn = LocalClickSounds.current
     Row(horizontalArrangement = Arrangement.spacedBy(Space.xs)) {
         options.forEachIndexed { index, option ->
             var focused by remember(option) { mutableStateOf(false) }
+            val hoverFocus = remember(option) { FocusRequester() }
+            val interaction = remember(option) { MutableInteractionSource() }
             val active = option == selected
+            val shape = RoundedCornerShape(Radii.pill)
             Box(
                 Modifier
                     .height(Overlay.line)
                     .then(if (index == 0 && firstFocus != null) Modifier.focusRequester(firstFocus) else Modifier)
-                    .clip(RoundedCornerShape(50))
+                    .focusRequester(hoverFocus)
+                    .pointerHoverFocus(hoverFocus)
+                    .clip(shape)
                     .background(
                         when {
-                            active -> PAPER
-                            focused -> Color.White.copy(alpha = 0.22f)
-                            else -> Color.White.copy(alpha = 0.10f)
+                            focused -> PlayerPaper
+                            active -> MaterialTheme.colorScheme.outline
+                            else -> MaterialTheme.colorScheme.outlineVariant
                         },
                     )
-                    .onFocusChanged { focused = it.isFocused }
-                    .clickable { onSelect(option) }
+                    .border(
+                        if (focused) 2.dp else 1.dp,
+                        when {
+                            focused -> MaterialTheme.colorScheme.focus
+                            active -> PlayerPaper.copy(alpha = 0.85f)
+                            else -> Color.Transparent
+                        },
+                        shape,
+                    )
+                    .onFocusChanged {
+                        val now = it.isFocused
+                        if (now && !focused) UiFeedback.playFocusMove(context, soundsOn)
+                        focused = now
+                    }
+                    .clickable(interactionSource = interaction, indication = null) {
+                        UiFeedback.playClick(context, soundsOn)
+                        onSelect(option)
+                    }
                     .padding(horizontal = Overlay.pad),
                 contentAlignment = Alignment.Center,
             ) {
                 Txt(
                     option.uppercase(Locale.US),
-                    cond(12.sp, if (active) Color.Black else PAPER, 1.6.sp),
+                    cond(12.sp, if (focused) Color.Black else PlayerPaper, 1.6.sp),
                     maxLines = 1,
                 )
             }

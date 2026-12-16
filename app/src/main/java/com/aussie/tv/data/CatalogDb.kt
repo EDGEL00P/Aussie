@@ -15,6 +15,13 @@ class CatalogDb(context: Context) : SQLiteOpenHelper(context.applicationContext,
         setWriteAheadLoggingEnabled(true)
     }
 
+    override fun onConfigure(db: SQLiteDatabase) {
+        super.onConfigure(db)
+        db.enableWriteAheadLogging()
+        db.execSQL("PRAGMA synchronous = NORMAL")
+        db.execSQL("PRAGMA busy_timeout = 5000")
+    }
+
     companion object {
         @Volatile private var instance: CatalogDb? = null
         fun get(context: Context): CatalogDb = instance ?: synchronized(this) {

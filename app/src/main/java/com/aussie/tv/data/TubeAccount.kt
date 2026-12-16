@@ -151,13 +151,28 @@ object TubeAccount {
 
     private fun renderVideo(v: JSONObject, out: MutableList<YouTubeVideo>, seen: MutableSet<String>, limit: Int) {
         if (out.size >= limit) return
-        val id = v.strOrNull("videoId") ?: return
+        // TVHTML5 tileRenderer stores videoId inside onSelectCommand.watchEndpoint rather than at the top level.
+        val id = v.strOrNull("videoId")
+            ?: v.optJSONObject("onSelectCommand")?.optJSONObject("watchEndpoint")?.strOrNull("videoId")
+            ?: v.optJSONObject("navigationEndpoint")?.optJSONObject("watchEndpoint")?.strOrNull("videoId")
+            ?: return
         if (!seen.add(id)) return
-        val title = textOf(v.opt("title")) ?: return
-        val channel = textOf(v.opt("ownerText")) ?: textOf(v.opt("shortBylineText")) ?: "YouTube"
+        // A TVHTML5 tile keeps its artwork and duration in the header, not at the top.
+        val tileMeta = v.optJSONObject("metadata")?.optJSONObject("tileMetadataRenderer")
+        val header = v.optJSONObject("header")?.optJSONObject("tileHeaderRenderer")
+        val title = textOf(v.opt("title")) ?: textOf(tileMeta?.opt("title")) ?: return
+        // The metadata lines are channel, views and age, but not in a fixed
+        // order across layouts: classify by what each line says.
+        val lines = tileLines(tileMeta)
+        val channel = textOf(v.opt("ownerText"))
+            ?: textOf(v.opt("shortBylineText"))
+            ?: lines.firstOrNull { !it.looksLikeViews() && !it.looksLikeAge() }
+            ?: "YouTube"
         val published = textOf(v.opt("publishedTimeText")).orEmpty()
+            .ifBlank { lines.firstOrNull { it.looksLikeAge() }.orEmpty() }
         val viewsText = textOf(v.opt("viewCountText")).orEmpty()
-        val lengthText = textOf(v.opt("lengthText")).orEmpty()
+            .ifBlank { lines.firstOrNull { it.looksLikeViews() }.orEmpty() }
+        val lengthText = textOf(v.opt("lengthText")).orEmpty().ifBlank { tileLength(header) }
         val badges = v.optJSONArray("badges")
         val hasLiveBadge = badges != null && (0 until badges.length()).any { i ->
             val renderer = badges.optJSONObject(i)?.optJSONObject("metadataBadgeRenderer")
@@ -165,14 +180,16 @@ object TubeAccount {
                 renderer?.str("label")?.startsWith("LIVE", true) == true
         }
         // Live also shows as an overlay on the thumbnail rather than a badge.
-        val overlays = v.optJSONArray("thumbnailOverlays")
+        val overlays = header?.optJSONArray("thumbnailOverlays") ?: v.optJSONArray("thumbnailOverlays")
         val liveOverlay = overlays != null && (0 until overlays.length()).any { i ->
             val overlay = overlays.optJSONObject(i)?.optJSONObject("thumbnailOverlayTimeStatusRenderer")
             overlay?.str("style").equals("LIVE", true) ||
                 textOf(overlay?.opt("text"))?.contains("LIVE", true) == true
         }
         val live = hasLiveBadge || liveOverlay || viewsText.contains("watching", true)
-        val thumb = thumbOf(v.optJSONObject("thumbnail")) ?: "https://i.ytimg.com/vi/$id/hqdefault.jpg"
+        val thumb = thumbOf(header?.optJSONObject("thumbnail"))
+            ?: thumbOf(v.optJSONObject("thumbnail"))
+            ?: "https://i.ytimg.com/vi/$id/hqdefault.jpg"
         out += YouTubeVideo(
             videoId = id,
             title = title,
@@ -246,6 +263,42 @@ object TubeAccount {
         else -> null
     }
 
+    /** Every text line of a TVHTML5 tile's metadata block, in the layout's order. */
+    private fun tileLines(meta: JSONObject?): List<String> {
+        val lines = meta?.optJSONArray("lines") ?: return emptyList()
+        return (0 until lines.length()).mapNotNull { i ->
+            val items = lines.optJSONObject(i)?.optJSONObject("lineRenderer")?.optJSONArray("items")
+                ?: return@mapNotNull null
+            (0 until items.length())
+                .mapNotNull { j ->
+                    textOf(items.optJSONObject(j)?.optJSONObject("lineItemRenderer")?.opt("text"))
+                }
+                .joinToString(" ")
+                .takeIf { it.isNotBlank() }
+        }
+    }
+
+    /** "1.2M views", "3,456 watching": a line that counts an audience. */
+    private fun String.looksLikeViews(): Boolean =
+        contains("view", true) || contains("watching", true)
+
+    /** "3 days ago", "Streamed 2 weeks ago", "Scheduled for 5 May": a line that dates it. */
+    private fun String.looksLikeAge(): Boolean =
+        contains("ago", true) || startsWith("Streamed", true) ||
+            startsWith("Premiere", true) || startsWith("Scheduled", true) ||
+            contains("waiting", true)
+
+    /** A TVHTML5 tile carries its duration as a time-status overlay, not lengthText. */
+    private fun tileLength(header: JSONObject?): String {
+        val overlays = header?.optJSONArray("thumbnailOverlays") ?: return ""
+        for (i in 0 until overlays.length()) {
+            val time = overlays.optJSONObject(i)?.optJSONObject("thumbnailOverlayTimeStatusRenderer") ?: continue
+            val text = textOf(time.opt("text")).orEmpty()
+            if (text.contains(":")) return text
+        }
+        return ""
+    }
+
     /** The widest of an image's sources. */
     private fun bestSource(sources: JSONArray?): String? {
         var best: String? = null
@@ -290,6 +343,8 @@ object TubeAccount {
     internal fun findContinuation(node: Any?): String? =
         findInContinuationItems(node) ?: findNextContinuation(node)
 
+    private val FILTER_CHIP_KEYS = setOf("chipCloudRenderer", "chipCloudChipRenderer", "feedFilterChipBarRenderer")
+
     private fun findNextContinuation(node: Any?): String? {
         when (node) {
             is JSONObject -> {
@@ -297,7 +352,10 @@ object TubeAccount {
                 node.optJSONObject("nextContinuationData")?.strOrNull("continuation")?.let { return it }
                 val keys = node.keys()
                 while (keys.hasNext()) {
-                    val found = findNextContinuation(node.opt(keys.next()))
+                    val key = keys.next()
+                    // Never follow filter chip continuation tokens on the last page (M53).
+                    if (key in FILTER_CHIP_KEYS) continue
+                    val found = findNextContinuation(node.opt(key))
                     if (!found.isNullOrBlank()) return found
                 }
             }

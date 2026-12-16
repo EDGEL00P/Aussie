@@ -153,6 +153,7 @@ object Integrations {
         val arr = when (val data = root.opt("data")) {
             is JSONArray -> data
             is JSONObject -> data.optJSONArray("web") ?: data.optJSONArray("results")
+            null -> null
             else -> null
         } ?: return emptyList()
         val out = ArrayList<WebHit>()
@@ -176,7 +177,8 @@ object Integrations {
      * when nothing is configured or nothing answered.
      */
     suspend fun ask(prefs: Prefs, question: String): String? = withContext(Dispatchers.IO) {
-        val endpoint = prefs.llmEndpoint.trim().trimEnd('/')
+        val rawEndpoint = prefs.llmEndpoint.trim().trimEnd('/')
+        val endpoint = if (rawEndpoint.isNotBlank() && !rawEndpoint.contains("://")) "http://$rawEndpoint" else rawEndpoint
         val secret = prefs.llmSecret.trim()
         if (endpoint.isBlank() || secret.isBlank() || question.isBlank()) return@withContext null
         val context = webSearch(prefs, question).take(5)
@@ -194,7 +196,7 @@ object Integrations {
             .put(JSONObject().put("role", "user").put("content", question.take(500)))
         val model = prefs.llmModel.trim().ifBlank {
             val cacheKey = "$endpoint|${secret.hashCode()}"
-            modelCache[cacheKey] ?: AccountCheck.models(endpoint, secret).firstOrNull()?.also {
+            modelCache[cacheKey] ?: attempt { AccountCheck.models(endpoint, secret) }.getOrNull()?.firstOrNull()?.also {
                 modelCache[cacheKey] = it
             } ?: return@withContext null
         }

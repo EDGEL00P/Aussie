@@ -33,10 +33,14 @@ class AussieKeyService : AccessibilityService() {
     private var holdFired = false
 
     private var pendingTapKey = 0
+    private var pendingTapScanCode = 0
     private var pendingTapRule: KeyRemapRule? = null
+    private var learnedKeyCode = -1
+    private var learnedScanCode = -1
     private val pendingTapRunnable = Runnable {
         val rule = pendingTapRule
         pendingTapKey = 0
+        pendingTapScanCode = 0
         pendingTapRule = null
         if (rule != null && rule.tapAction != KeyRemapRule.ACTION_NONE) {
             dispatchAction(rule.tapAction)
@@ -65,8 +69,30 @@ class AussieKeyService : AccessibilityService() {
         clearPending()
     }
 
+    override fun onUnbind(intent: Intent?): Boolean {
+        clearPending()
+        return super.onUnbind(intent)
+    }
+
+    override fun onDestroy() {
+        clearPending()
+        super.onDestroy()
+    }
+
     override fun onKeyEvent(event: KeyEvent): Boolean {
         if (isGamepadEvent(event)) return false
+
+        // Consume the matching ACTION_UP right after learning a key so the OS/vendor app
+        // doesn't launch on key release once RemoteMapperDialog closes learnCallback.
+        if (event.action == KeyEvent.ACTION_UP &&
+            learnedKeyCode >= 0 &&
+            event.keyCode == learnedKeyCode &&
+            event.scanCode == learnedScanCode
+        ) {
+            learnedKeyCode = -1
+            learnedScanCode = -1
+            return true
+        }
 
         val learn = RemoteRemapStore.learnCallback
         if (learn != null) {
@@ -75,6 +101,8 @@ class AussieKeyService : AccessibilityService() {
                 // Back, OK and the arrows keep working while the learner listens, so the
                 // viewer can still change their mind. The learner dialog uses the same list.
                 if (code !in KeyRemapRule.PROTECTED_KEYS) {
+                    learnedKeyCode = code
+                    learnedScanCode = event.scanCode
                     learn(code, event.scanCode)
                     return true
                 }
@@ -103,23 +131,33 @@ class AussieKeyService : AccessibilityService() {
                 return true
             }
             KeyEvent.ACTION_UP -> {
-                handler.removeCallbacks(holdRunnable)
-                if (holdFired) {
+                val matchesActive = activeRule != null &&
+                    event.keyCode == activeKeyCode &&
+                    event.scanCode == activeScanCode
+                if (matchesActive) {
+                    handler.removeCallbacks(holdRunnable)
+                    val wasHold = holdFired
                     holdFired = false
                     activeRule = null
-                    return true
+                    activeKeyCode = 0
+                    activeScanCode = 0
+                    if (wasHold) return true
                 }
-                activeRule = null
                 val hasDouble = rule.doubleTapAction != KeyRemapRule.ACTION_NONE
                 if (hasDouble) {
-                    if (pendingTapKey == event.keyCode && pendingTapRule != null) {
+                    if (pendingTapRule != null &&
+                        pendingTapKey == event.keyCode &&
+                        pendingTapScanCode == event.scanCode
+                    ) {
                         handler.removeCallbacks(pendingTapRunnable)
                         pendingTapKey = 0
+                        pendingTapScanCode = 0
                         pendingTapRule = null
                         dispatchAction(rule.doubleTapAction)
                     } else {
                         handler.removeCallbacks(pendingTapRunnable)
                         pendingTapKey = event.keyCode
+                        pendingTapScanCode = event.scanCode
                         pendingTapRule = rule
                         handler.postDelayed(pendingTapRunnable, DOUBLE_TAP_WINDOW_MS)
                     }
@@ -164,8 +202,13 @@ class AussieKeyService : AccessibilityService() {
         handler.removeCallbacks(holdRunnable)
         handler.removeCallbacks(pendingTapRunnable)
         activeRule = null
+        activeKeyCode = 0
+        activeScanCode = 0
         pendingTapRule = null
         pendingTapKey = 0
+        pendingTapScanCode = 0
+        learnedKeyCode = -1
+        learnedScanCode = -1
         holdFired = false
     }
 

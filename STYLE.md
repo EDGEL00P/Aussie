@@ -1,7 +1,7 @@
 # AUSSIE — code and resource style
 
 Rules for Kotlin and Android resources. `AGENTS.md` says how to build and run. `DESIGN.md` holds
-the visual values. `MOOD.md` holds the look and the voice.
+the visual values and the voice.
 
 Match the file you edit. There is no formatter in the build (no `.editorconfig`, ktlint or
 detekt), so the tree is the style, and the closest file wins.
@@ -14,11 +14,11 @@ detekt), so the tree is the style, and the closest file wins.
 - One-line helpers use an expression body: `fun argb(rgb: Int): Color = Color(...)`.
 - Small helpers sit next to the thing they serve, and stay `private` until a second screen needs
   them.
-- Fixed sets are `enum class` with fields (`ThemePreset`, `PresetKind`, `Tab`, `GlassStyle`).
+- Fixed sets are `enum class` with fields (`Tab`, `GlassStyle`).
   Shared values are `object`s (`Ink`, `Space`, `Radii`, `FocusScale`, `TvLayout`, `Overlay`,
-  `Presets`, `WebTheme`). Values Compose holds are `@Immutable data class` (`ExtendedRoles`).
+  `WebUi`). Values Compose holds are `@Immutable data class` (`ExtendedRoles`).
 - KDoc explains the reason, not the signature. When a rule comes from an audit finding, cite it
-  the way `Theme.kt` cites `(L30)`.
+  the way `SportArt.kt` cites `(H59)`. The codes are explained in `docs/audit-ids.md`.
 
 ## Compose
 
@@ -37,12 +37,10 @@ detekt), so the tree is the style, and the closest file wins.
 ## Theme and tokens
 
 - `ui/Theme.kt` is the only place a colour, a font or a type scale is defined.
-- `data/WebTheme.kt` mirrors it for the phone pages. The fields line up:
-  `pal(night, panel, panelHi, accent, accentHi, secondary)` in `Theme.kt` is
-  night, panel, panel-hi, accent, accent-strong, secondary in `DESIGN.md`, and web `cream` takes
-  the Theme accent, web `accent` takes `accentHi`.
-- A new pack is data, not code: add one entry to `ThemePreset` and one to `WebTheme.PRESETS`, with
-  the same key and the same values.
+- `data/WebUi.kt` mirrors it for the phone pages: the same fixed palette
+  (OLED minimal: pure black ground, graphite surfaces, white accent) as CSS
+  variables, plus the four glass materials. `DesignPalette` in `Theme.kt` and
+  the private consts in `WebUi` carry the same values.
 - Gaps come from `Space` and `TvLayout`, corners from `Radii`, overlay insets from `Overlay`. A
   raw `.dp` inside a screen is a bug unless it is a 1–2 dp hairline or a fixed size that has no
   token yet.
@@ -62,16 +60,15 @@ The device is Android 11, `minSdk 30`, `compileSdk 37`.
 - Every user-facing string is in `res/values/strings.xml`, named by area: `tab_`, `action_`,
   `apps_`, `tile_`, `settings_`, `remote_`, `recents_`, `mini_player_`. Group each area under an
   XML comment, as the file does now.
-- Read a string with `stringResource(R.string.x)`. The `Tab` and `Section` enums carry an English
-  label and the matching string id; change both together.
-- `colors.xml` holds only the five Summer values that are used before Compose draws. Keep them in
-  sync with `ThemePreset.Summer`, and do not add a colour there.
+- Read a string with `stringResource(R.string.x)`. The `Tab` enum carries only the matching string
+  id; `Section` carries an English label and the matching string id — change both together.
+- `colors.xml` holds the three pre-Compose values (night, accent, secondary). Keep them in sync
+  with `DesignPalette` in `Theme.kt`, and do not add a colour there.
 - Fonts are `inter.ttf` (variable) and `barlow_semi_condensed_semibold.ttf`. A new font needs its
   licence in `licenses/`.
-- Photos and icons keep their names: `bg_*.jpg` for a pack, `sky_*.jpg` for weather,
-  `holiday_*.png` for a holiday icon, vector XML for art this project drew.
-- Credits live in `licenses/ART-CREDITS.md`, and `res/raw/art_photos.tsv` is the source of that
-  table. Add a photo to the TSV; `scripts/PhotoArt.java` rewrites the markdown.
+- Photos and icons keep their names: `sky_*.jpg` for weather, `holiday_*.png` for a holiday icon,
+  vector XML for art this project drew.
+- Credits live in `licenses/ART-CREDITS.md`, updated by hand when the art changes.
 - Resource names are lowercase_with_underscores. Kotlin names are camelCase.
 
 ## Dependencies and I/O
@@ -84,7 +81,7 @@ The device is Android 11, `minSdk 30`, `compileSdk 37`.
 
 ## Tests and checks
 
-- JUnit 4, in `app/src/test/java/`. The class is named after the unit (`ThemeScheduleTest`) and the
+- JUnit 4, in `app/src/test/java/`. The class is named after the unit (`OdCollectionsScheduleTest`) and the
   method after the rule (`holidaysRunTheirLeadUpWeek`).
 - `lint { abortOnError = true }` in `app/build.gradle.kts`: a lint error fails the build. Fix the
   cause; do not turn the setting off.
@@ -98,7 +95,7 @@ Do keep `versionCode` ahead of `versionName`, and bump it before an install you 
 Do keep the manifest contract in `AGENTS.md` intact: `HOME`, `HOME_MAIN` and `LEANBACK_LAUNCHER` on
 `MainActivity`, plus `BootReceiver`.
 
-Don't write a hex code, a font family or a type scale outside `Theme.kt` and `WebTheme.kt`.
+Don't write a hex code, a font family or a type scale outside `Theme.kt` and `WebUi.kt`.
 
 Don't add a colour to `colors.xml`.
 

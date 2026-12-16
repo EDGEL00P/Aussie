@@ -38,7 +38,7 @@ object AppsRepository {
                 if (packageName == context.packageName) continue
                 if (!seen.add(packageName)) continue
                 val activityName = info.activityInfo.name ?: continue
-                val label = info.loadLabel(pm).toString().ifBlank { packageName }
+                val label = runCatching { info.loadLabel(pm).toString() }.getOrNull().orEmpty().ifBlank { packageName }
                 result.add(
                     AppEntry(
                         label = label,
@@ -134,8 +134,11 @@ fun Drawable.toImageBitmap(width: Int, height: Int): ImageBitmap {
     val bitmap = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
     val canvas = Canvas(bitmap)
     val saved = copyBounds()
-    setBounds(0, 0, w, h)
-    draw(canvas)
-    bounds = saved
+    try {
+        setBounds(0, 0, w, h)
+        draw(canvas)
+    } finally {
+        bounds = saved
+    }
     return bitmap.asImageBitmap()
 }

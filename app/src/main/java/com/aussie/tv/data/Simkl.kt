@@ -67,8 +67,8 @@ object Simkl {
                 )
             } catch (e: HttpStatusException) {
                 when {
-                    e.detail.contains("authorization_pending") -> return@withContext null
-                    e.detail.contains("slow_down") -> { onSlowDown(); return@withContext null }
+                    e.detail.contains("authorization_pending", ignoreCase = true) -> return@withContext null
+                    e.detail.contains("slow_down", ignoreCase = true) -> { onSlowDown(); return@withContext null }
                     else -> throw e
                 }
             }
@@ -152,7 +152,7 @@ object Simkl {
         withContext(Dispatchers.IO) {
             // Simkl knows a title by IMDb or TMDB only.
             if (!prefs.hasSimkl || !identity.valid) return@withContext false
-            if (identity.imdbId == null && identity.tmdbId == null) return@withContext false
+            if (identity.imdbId == null && (identity.tmdbId == null || identity.tmdbId <= 0)) return@withContext false
             val action = when (state) {
                 "pause" -> "pause"
                 "stop" -> "stop"
@@ -184,13 +184,15 @@ object Simkl {
 
     internal fun parseDeviceCode(text: String): SimklDeviceCode {
         val o = JSONObject(text)
+        val deviceCode = o.str("device_code")
         val code = o.str("user_code")
+        if (deviceCode.isBlank() || code.isBlank()) throw java.io.IOException("Simkl returned an empty device code.")
         val plain = o.str("verification_uri").ifBlank { "https://simkl.com/pin" }
         return SimklDeviceCode(
-            deviceCode = o.str("device_code"),
+            deviceCode = deviceCode,
             userCode = code,
             verificationUrl = o.str("verification_uri_complete").ifBlank { plain },
-            expiresIn = o.optInt("expires_in", 900),
+            expiresIn = o.optInt("expires_in", 900).coerceIn(60, 3600),
             interval = o.optInt("interval", 5).coerceAtLeast(1),
         )
     }
@@ -204,7 +206,7 @@ object Simkl {
 
     internal fun scrobbleBody(identity: TraktScrobbler.Identity, progress: Float): JSONObject {
         val ids = JSONObject()
-        identity.tmdbId?.let { ids.put("tmdb", it) }
+        identity.tmdbId?.takeIf { it > 0 }?.let { ids.put("tmdb", it) }
         identity.imdbId?.let { ids.put("imdb", it) }
         // No numeric Trakt id: Simkl takes only a Trakt slug there, and a number is a 404.
         val body = JSONObject()

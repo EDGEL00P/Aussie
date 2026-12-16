@@ -19,6 +19,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.items
@@ -26,6 +27,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.lifecycle.repeatOnLifecycle
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
@@ -38,17 +40,21 @@ import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.aussie.tv.DebugSeed
+import com.aussie.tv.R
 import com.aussie.tv.data.AppState
 import com.aussie.tv.data.Channel
 import com.aussie.tv.data.PlayRequest
 import com.aussie.tv.data.Prefs
 import com.aussie.tv.data.SearchText
 import com.aussie.tv.data.SettingsStore
+import com.aussie.tv.data.Spoiler
 import com.aussie.tv.data.Sports
 import com.aussie.tv.data.SportsAnalyst
 import com.aussie.tv.data.SportsEngine
@@ -102,24 +108,33 @@ fun SportsScreen(
         sportLabels = pair.second
     }
 
+    val lifecycleOwner = androidx.lifecycle.compose.LocalLifecycleOwner.current
     // One clock for every card, so the whole screen shows the same minute.
-    LaunchedEffect(Unit) {
-        while (true) {
-            delay(20_000)
-            now = System.currentTimeMillis()
+    LaunchedEffect(lifecycleOwner) {
+        lifecycleOwner.repeatOnLifecycle(androidx.lifecycle.Lifecycle.State.STARTED) {
+            while (true) {
+                now = System.currentTimeMillis()
+                delay(20_000)
+            }
         }
     }
     // Scores need no playlist. The feed caches for two minutes, so this poll is cheap.
-    LaunchedEffect(Unit) {
-        while (true) {
-            state.loadHomeFixtures()
-            delay(120_000)
+    LaunchedEffect(lifecycleOwner) {
+        lifecycleOwner.repeatOnLifecycle(androidx.lifecycle.Lifecycle.State.STARTED) {
+            while (true) {
+                com.aussie.tv.data.attempt { state.loadHomeFixtures() }
+                delay(120_000)
+            }
         }
     }
     // Every league the guide shows gets its scoreboard, so no card falls back to a time.
     val guideLeagueKeys = remember(events) { events.mapNotNull { it.info.leagueKey }.toSet() }
+    var lastGuideLeagues by remember { mutableStateOf(guideLeagueKeys) }
     LaunchedEffect(guideLeagueKeys) {
-        if (guideLeagueKeys.isNotEmpty()) state.loadHomeFixtures()
+        if (guideLeagueKeys.isNotEmpty() && guideLeagueKeys != lastGuideLeagues) {
+            lastGuideLeagues = guideLeagueKeys
+            com.aussie.tv.data.attempt { state.loadHomeFixtures() }
+        }
     }
     // The hub reads the guide for channels, so the tab loads it itself.
     LaunchedEffect(state.iptv) {
@@ -256,15 +271,15 @@ fun SportsScreen(
                 if (picked != "CHANNELS") channelQuery = ""
             }
             Spacer(Modifier.weight(1f))
-            if (liveCount > 0) HubTally(liveCount, MaterialTheme.colorScheme.error, "live")
+            if (liveCount > 0) HubTally(liveCount, MaterialTheme.colorScheme.error, stringResource(R.string.sports_live))
             if (liveCount > 0 && nextCount > 0) Spacer(Modifier.width(18.dp))
-            if (nextCount > 0) HubTally(nextCount, MaterialTheme.colorScheme.primary, "upcoming")
+            if (nextCount > 0) HubTally(nextCount, MaterialTheme.colorScheme.primary, stringResource(R.string.sports_upcoming))
         }
 
         when (view) {
             "SCORES" -> if (sportOptions.size > 1 || sport != null) {
                 // The chips also appear for a filter nothing matches, so it can always be cleared (H55).
-                FilterChips(sportOptions, sport, allLabel = "ALL SPORTS", sportIcons = true) { sport = it }
+                FilterChips(sportOptions, sport, allLabel = stringResource(R.string.sports_all_sports), sportIcons = true) { sport = it }
                 Spacer(Modifier.height(TvLayout.contentTopGap))
             }
             "LEAGUES" -> {
@@ -272,11 +287,11 @@ fun SportsScreen(
                     SearchField(
                         query = leagueQuery,
                         onQueryChange = { leagueQuery = it },
-                        hint = "Search leagues",
+                        hint = stringResource(R.string.sports_search_leagues),
                         modifier = Modifier.width(320.dp),
                     )
                     Spacer(Modifier.width(6.dp))
-                    FilterChips(directorySports, directorySport, allLabel = "ALL SPORTS", sportIcons = true) { directorySport = it }
+                    FilterChips(directorySports, directorySport, allLabel = stringResource(R.string.sports_all_sports), sportIcons = true) { directorySport = it }
                 }
                 Spacer(Modifier.height(TvLayout.contentTopGap))
             }
@@ -285,14 +300,14 @@ fun SportsScreen(
                     SearchField(
                         query = channelQuery,
                         onQueryChange = { channelQuery = it },
-                        hint = "Search channels",
+                        hint = stringResource(R.string.sports_search_channels),
                         modifier = Modifier.width(320.dp),
                     )
                     Spacer(Modifier.width(6.dp))
                     FilterChips(
                         groups.map { it to it },
                         group.takeIf { it != "ALL" },
-                        allLabel = "ALL GROUPS",
+                        allLabel = stringResource(R.string.sports_all_groups),
                     ) { group = it ?: "ALL" }
                 }
                 Spacer(Modifier.height(TvLayout.contentTopGap))
@@ -302,20 +317,34 @@ fun SportsScreen(
         when {
             view == "LEAGUES" -> LeagueDirectory(leagueRows) { openLeague = it.league.key }
             (view == "CHANNELS" || view == "GUIDE") && channels.isEmpty() -> EmptyPanel(
-                title = "No Sports Channels",
-                message = "Your playlist does not include any sports channels. All available channels can be found in Live TV.",
-                action = "Open Live TV",
+                title = stringResource(R.string.sports_no_channels_title),
+                message = stringResource(R.string.sports_no_channels_body),
+                action = stringResource(R.string.sports_open_live_tv),
                 onAction = { onTab(Tab.Live) },
             )
-            view == "CHANNELS" -> LazyVerticalGrid(
-                columns = GridCells.Fixed(4),
-                modifier = Modifier.fillMaxSize(),
-                contentPadding = PaddingValues(top = 0.dp, bottom = TvLayout.shelfEndPadding),
-                horizontalArrangement = Arrangement.spacedBy(TvLayout.shelfDenseGap),
-                verticalArrangement = Arrangement.spacedBy(TvLayout.shelfDenseGap),
-            ) {
-                items(channelRows, key = { it.id }, contentType = { "channel" }) { channel ->
-                    ChannelTile(channel, Modifier.fillMaxWidth()) { onPlay(channel.toPlayRequest()) }
+            view == "CHANNELS" -> {
+                val grouped = remember(channelRows, group) {
+                    val rows = channelRows.distinctBy { it.id }
+                    if (group != "ALL") listOf("" to rows)
+                    else rows.groupBy { it.group }.toList()
+                }
+                LazyVerticalGrid(
+                    columns = GridCells.Fixed(4),
+                    modifier = Modifier.fillMaxSize(),
+                    contentPadding = PaddingValues(start = Space.xs, end = Space.xs, top = Space.xs, bottom = TvLayout.shelfEndPadding),
+                    horizontalArrangement = Arrangement.spacedBy(TvLayout.shelfDenseGap),
+                    verticalArrangement = Arrangement.spacedBy(TvLayout.shelfDenseGap),
+                ) {
+                    grouped.forEachIndexed { index, (name, list) ->
+                        if (group == "ALL") {
+                            item(key = "group-$index", span = { GridItemSpan(maxLineSpan) }, contentType = "header") {
+                                GroupRowHeader(name.ifBlank { stringResource(R.string.sports_group_other) }, list.size)
+                            }
+                        }
+                        items(list, key = { it.id }, contentType = { "channel" }) { channel ->
+                            ChannelTile(channel, Modifier.fillMaxWidth()) { onPlay(channel.toPlayRequest()) }
+                        }
+                    }
                 }
             }
             view == "GUIDE" -> GuideView(
@@ -349,6 +378,9 @@ fun SportsScreen(
 
 private val HUB_TABS = listOf("SCORES", "LEAGUES", "CHANNELS", "GUIDE")
 
+/** Group key for the live games in the league page fixture list. */
+private const val LIVE_DAY_KEY = "live-now"
+
 /** Debug builds can land straight on a view. Older seed names still work. */
 private fun initialView(): String = when (DebugSeed.sportsSegment?.uppercase(Locale.US)) {
     "LIVE", "CHANNELS" -> "CHANNELS"
@@ -361,7 +393,7 @@ private fun initialView(): String = when (DebugSeed.sportsSegment?.uppercase(Loc
 @Composable
 private fun HubTally(count: Int, color: Color, label: String) {
     Row(verticalAlignment = Alignment.CenterVertically) {
-        Box(Modifier.width(6.dp).height(6.dp).background(color, RoundedCornerShape(50)))
+        Box(Modifier.width(6.dp).height(6.dp).background(color, RoundedCornerShape(Radii.pill)))
         Spacer(Modifier.width(7.dp))
         Txt("$count", digits(15.sp, color, 0.5.sp), maxLines = 1)
         Spacer(Modifier.width(5.dp))
@@ -424,17 +456,17 @@ private fun ScoresView(
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
         verticalArrangement = Arrangement.spacedBy(TvLayout.shelfRowSpacing),
-        contentPadding = PaddingValues(top = 0.dp, bottom = TvLayout.shelfEndPadding),
+        contentPadding = PaddingValues(start = Space.xs, end = Space.xs, top = Space.xs, bottom = TvLayout.shelfEndPadding),
     ) {
         if (hero == null) {
             item("empty") {
                 if (loading) {
-                    FeedNote("Loading scores and fixtures...")
+                    FeedNote(stringResource(R.string.sports_loading_scores))
                 } else {
                     EmptyPanel(
-                        title = "No Fixtures Available",
-                        message = "There are no live or upcoming matches at the moment.",
-                        action = "Browse leagues",
+                        title = stringResource(R.string.sports_no_fixtures_title),
+                        message = stringResource(R.string.sports_no_fixtures_body),
+                        action = stringResource(R.string.sports_browse_leagues),
                         onAction = onLeagues,
                     )
                 }
@@ -466,7 +498,12 @@ private fun ScoresView(
 
         if (nextShown.isNotEmpty()) {
             item("next-h") {
-                SectionHead("next up", "${upcoming.size} fixtures", "guide", onGuide)
+                SectionHead(
+                    stringResource(R.string.sports_section_next_up),
+                    stringResource(R.string.sports_fixtures_count, upcoming.size),
+                    stringResource(R.string.sports_guide),
+                    onGuide,
+                )
             }
             nextShown.groupBy { sportDay(it.start, now) }.forEach { (day, list) ->
                 item("day-$day") { DayHeader(day, list.size) }
@@ -474,17 +511,20 @@ private fun ScoresView(
             }
             if (nextRest.size > NEXT_LIMIT) {
                 item("next-more") {
-                    MoreLine("${nextRest.size - NEXT_LIMIT} more in the guide", onGuide)
+                    MoreLine(stringResource(R.string.sports_more_in_guide, nextRest.size - NEXT_LIMIT), onGuide)
                 }
             }
         }
 
         if (results.isNotEmpty()) {
             item("results-h") {
-                SectionHead("results", "last 24 hours")
+                SectionHead(stringResource(R.string.sports_section_results), stringResource(R.string.sports_latest))
             }
             item("results") {
-                LazyRow(horizontalArrangement = Arrangement.spacedBy(TvLayout.shelfCardGap)) {
+                LazyRow(
+                    horizontalArrangement = Arrangement.spacedBy(TvLayout.shelfCardGap),
+                    contentPadding = PaddingValues(horizontal = Space.xs, vertical = Space.xs),
+                ) {
                     items(results, key = { it.key }) { card ->
                         ResultTile(card, now, Modifier.width(214.dp)) { onCard(card) }
                     }
@@ -494,29 +534,58 @@ private fun ScoresView(
 
         if (leagues.isNotEmpty()) {
             item("leagues-h") {
-                SectionHead("competitions", "${leagues.size} with fixtures", "all leagues", onLeagues)
+                SectionHead(
+                    stringResource(R.string.sports_section_competitions),
+                    stringResource(R.string.sports_with_fixtures, leagues.size),
+                    stringResource(R.string.sports_all_leagues_action),
+                    onLeagues,
+                )
             }
             item("leagues") {
-                LazyRow(horizontalArrangement = Arrangement.spacedBy(TvLayout.shelfCardGap)) {
+                LazyRow(
+                    horizontalArrangement = Arrangement.spacedBy(TvLayout.shelfCardGap),
+                    contentPadding = PaddingValues(horizontal = Space.xs, vertical = Space.xs),
+                ) {
                     items(leagues, key = { it.league.key }) { summary ->
                         LeagueTile(summary, Modifier.width(214.dp)) { onLeague(summary.league.key) }
                     }
-                    item("all") { SeeAllTile("ALL LEAGUES", "$directorySize leagues", Modifier.width(214.dp), onLeagues) }
+                    item("all") {
+                        SeeAllTile(
+                            stringResource(R.string.sports_all_leagues),
+                            stringResource(R.string.sports_leagues_count, directorySize),
+                            Modifier.width(214.dp),
+                            onClick = onLeagues,
+                        )
+                    }
                 }
             }
         }
 
         if (channels.isNotEmpty()) {
             item("channels-h") {
-                SectionHead("sports channels", "${channels.size} channels", "all channels", onChannels)
+                SectionHead(
+                    stringResource(R.string.sports_section_channels),
+                    stringResource(R.string.sports_channels_count, channels.size),
+                    stringResource(R.string.sports_all_channels_action),
+                    onChannels,
+                )
             }
             item("channels") {
-                LazyRow(horizontalArrangement = Arrangement.spacedBy(TvLayout.shelfCardGap)) {
-                    items(channels.take(10)) { channel ->
+                LazyRow(
+                    horizontalArrangement = Arrangement.spacedBy(TvLayout.shelfCardGap),
+                    contentPadding = PaddingValues(horizontal = Space.xs, vertical = Space.xs),
+                ) {
+                    items(channels.take(10), key = { it.id }) { channel ->
                         ChannelTile(channel, Modifier.width(206.dp)) { onChannel(channel) }
                     }
                     item("all") {
-                        SeeAllTile("ALL CHANNELS", "${channels.size} channels", Modifier.width(206.dp).height(156.dp), onChannels)
+                        SeeAllTile(
+                            stringResource(R.string.sports_all_channels),
+                            stringResource(R.string.sports_channels_count, channels.size),
+                            Modifier.width(206.dp),
+                            height = 156.dp,
+                            onClick = onChannels,
+                        )
                     }
                 }
             }
@@ -539,6 +608,8 @@ private fun HeroBoard(card: HomeScoreCard, now: Long, modifier: Modifier = Modif
     Focusable(
         modifier = modifier.height(HERO_HEIGHT),
         shape = RoundedCornerShape(Radii.lg),
+        focusBorder = MaterialTheme.colorScheme.focus,
+        scaleTo = FocusScale.row,
         onClick = onClick,
     ) {
         Column(
@@ -560,9 +631,9 @@ private fun HeroBoard(card: HomeScoreCard, now: Long, modifier: Modifier = Modif
                     Spacer(Modifier.width(8.dp))
                     Chip(
                         when {
-                            live -> "live"
-                            done -> "final"
-                            else -> "up next"
+                            live -> stringResource(R.string.sports_live)
+                            done -> stringResource(R.string.sports_state_final)
+                            else -> stringResource(R.string.sports_state_up_next)
                         },
                         when {
                             live -> MaterialTheme.colorScheme.error
@@ -572,7 +643,7 @@ private fun HeroBoard(card: HomeScoreCard, now: Long, modifier: Modifier = Modif
                     )
                     Spacer(Modifier.weight(1f))
                     if (card.channelCount > 1) {
-                        Txt("${card.channelCount} FEEDS", cond(10.sp, MaterialTheme.colorScheme.muted, 1.6.sp), maxLines = 1)
+                        Txt(stringResource(R.string.sports_feeds_count, card.channelCount), cond(10.sp, MaterialTheme.colorScheme.muted, 1.6.sp), maxLines = 1)
                         Spacer(Modifier.width(8.dp))
                     }
                     Txt(heroStatus(card, now), cond(12.sp, if (live) MaterialTheme.colorScheme.secondary else MaterialTheme.colorScheme.onSurfaceVariant, 1.6.sp), maxLines = 1)
@@ -619,13 +690,18 @@ private fun HeroBoard(card: HomeScoreCard, now: Long, modifier: Modifier = Modif
                     if (channel != null) {
                         GlyphIcon(Glyph.Play, 14.dp, MaterialTheme.colorScheme.primary)
                         Spacer(Modifier.width(6.dp))
+                        val channelName = channel.name.uppercase(Locale.US)
                         Txt(
-                            "${if (live || done) "WATCH" else "ON"} ${channel.name.uppercase(Locale.US)}",
+                            if (live || done) {
+                                stringResource(R.string.sports_watch_channel, channelName)
+                            } else {
+                                stringResource(R.string.sports_on_channel, channelName)
+                            },
                             cond(13.sp, MaterialTheme.colorScheme.onSurface, 1.8.sp),
                             maxLines = 1,
                         )
                     } else {
-                        Txt("NOT ON YOUR CHANNELS  -  OPEN THE LEAGUE", cond(12.sp, MaterialTheme.colorScheme.muted, 1.4.sp), maxLines = 1)
+                        Txt(stringResource(R.string.sports_not_on_channels), cond(12.sp, MaterialTheme.colorScheme.muted, 1.4.sp), maxLines = 1)
                     }
                 }
             }
@@ -634,23 +710,29 @@ private fun HeroBoard(card: HomeScoreCard, now: Long, modifier: Modifier = Modif
 }
 
 /** What the hero says on its right-hand label: the clock, the wait, or full time. */
+@Composable
 private fun heroStatus(card: HomeScoreCard, now: Long): String = when (card.state) {
-    HomeScoreCard.State.LIVE -> listOf(bugPeriod(card), bugClock(card))
-        .filter { it.isNotBlank() }.joinToString("  ").ifBlank { "LIVE" }
-    HomeScoreCard.State.DONE -> "FULL TIME"
+    HomeScoreCard.State.LIVE -> {
+        val detail = listOf(bugPeriod(card), bugClock(card))
+            .filter { it.isNotBlank() }.joinToString("  ")
+        detail.ifBlank { stringResource(R.string.sports_live_title) }
+    }
+    HomeScoreCard.State.DONE -> stringResource(R.string.sports_full_time)
     // The kick-off time is in the middle of the scoreboard, so this label
     // answers the other question: how long until it starts.
     HomeScoreCard.State.SOON -> startsIn(card.start, now)
 }
 
+@Composable
 private fun startsIn(start: Long, now: Long): String {
     val minutes = ((start - now) / 60_000L).coerceAtLeast(1)
     return when {
-        minutes < 60 -> "STARTS IN $minutes MIN"
-        minutes < 24 * 60 -> "STARTS IN ${minutes / 60} H"
+        minutes < 60 -> stringResource(R.string.sports_starts_in_min, minutes.toInt())
+        minutes < 24 * 60 -> stringResource(R.string.sports_starts_in_hours, (minutes / 60).toInt())
         else -> {
             val days = minutes / (24 * 60)
-            if (days == 1L) "STARTS IN 1 DAY" else "STARTS IN $days DAYS"
+            if (days == 1L) stringResource(R.string.sports_starts_in_one_day)
+            else stringResource(R.string.sports_starts_in_days, days.toInt())
         }
     }
 }
@@ -692,26 +774,28 @@ private fun HeroTeam(
 /** The hero score: two large numerals, the state under them, or the kick-off time. */
 @Composable
 private fun HeroScore(card: HomeScoreCard, live: Boolean, homeTint: Color, awayTint: Color, now: Long) {
+    val spoiler = LocalSpoilerFree.current
     Column(Modifier.width(154.dp), horizontalAlignment = Alignment.CenterHorizontally) {
         if (card.state == HomeScoreCard.State.SOON) {
             Txt(sportTime(card.start), digits(34.sp, MaterialTheme.colorScheme.onSurface, 0.5.sp), maxLines = 1)
             Txt(sportDay(card.start, now), cond(10.sp, MaterialTheme.colorScheme.primary, 2.sp), maxLines = 1)
         } else {
             Row(verticalAlignment = Alignment.CenterVertically) {
-                Txt(card.homeScore ?: "-", digits(40.sp, homeTint, 0.5.sp), maxLines = 1)
+                Txt(Spoiler.mask(card.homeScore, spoiler) ?: "-", digits(40.sp, homeTint, 0.5.sp), maxLines = 1)
                 Txt(
                     "-",
                     digits(18.sp, MaterialTheme.colorScheme.muted, 0.sp),
                     maxLines = 1,
                     modifier = Modifier.padding(horizontal = 8.dp),
                 )
-                Txt(card.awayScore ?: "-", digits(40.sp, awayTint, 0.5.sp), maxLines = 1)
+                Txt(Spoiler.mask(card.awayScore, spoiler) ?: "-", digits(40.sp, awayTint, 0.5.sp), maxLines = 1)
             }
             Txt(
                 if (live) {
-                    listOf(bugPeriod(card), bugClock(card)).filter { it.isNotBlank() }.joinToString("  ").ifBlank { "LIVE" }
+                    listOf(bugPeriod(card), bugClock(card)).filter { it.isNotBlank() }.joinToString("  ")
+                        .ifBlank { stringResource(R.string.sports_live_title) }
                 } else {
-                    "FULL TIME"
+                    stringResource(R.string.sports_full_time)
                 },
                 cond(10.sp, if (live) MaterialTheme.colorScheme.secondary else MaterialTheme.colorScheme.muted, 1.6.sp),
                 maxLines = 1,
@@ -735,10 +819,10 @@ private fun LiveColumn(
         Row(Modifier.fillMaxWidth().height(20.dp), verticalAlignment = Alignment.CenterVertically) {
             GlyphIcon(Glyph.Sensors, 12.dp, MaterialTheme.colorScheme.error)
             Spacer(Modifier.width(6.dp))
-            Txt("$liveTotal LIVE NOW", cond(13.sp, MaterialTheme.colorScheme.onSurface, 2.sp), maxLines = 1)
+            Txt(stringResource(R.string.sports_live_now_count, liveTotal), cond(13.sp, MaterialTheme.colorScheme.onSurface, 2.sp), maxLines = 1)
             Spacer(Modifier.weight(1f))
             if (hidden > 0) {
-                Txt("+$hidden MORE", cond(10.sp, MaterialTheme.colorScheme.muted, 1.6.sp), maxLines = 1)
+                Txt(stringResource(R.string.sports_more_count, hidden), cond(10.sp, MaterialTheme.colorScheme.muted, 1.6.sp), maxLines = 1)
             }
         }
         Spacer(Modifier.height(4.dp))
@@ -753,8 +837,15 @@ private fun LiveColumn(
 @Composable
 private fun LiveRow(card: HomeScoreCard, now: Long, modifier: Modifier = Modifier, onClick: () -> Unit) {
     val live = card.state == HomeScoreCard.State.LIVE
+    val spoiler = LocalSpoilerFree.current
     val tint = readable(card.homeColor?.let { argb(it) } ?: MaterialTheme.colorScheme.primary)
-    Focusable(modifier, shape = RoundedCornerShape(Radii.md), onClick = onClick) {
+    Focusable(
+        modifier,
+        shape = RoundedCornerShape(Radii.md),
+        focusBorder = MaterialTheme.colorScheme.focus,
+        scaleTo = FocusScale.row,
+        onClick = onClick,
+    ) {
         Row(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.surfaceContainer)) {
             Box(Modifier.width(3.dp).fillMaxHeight().background(tint))
             Column(Modifier.fillMaxSize().padding(start = 8.dp, end = 8.dp, top = 4.dp, bottom = 4.dp)) {
@@ -772,8 +863,8 @@ private fun LiveRow(card: HomeScoreCard, now: Long, modifier: Modifier = Modifie
                     )
                 }
                 if (card.isMatch) {
-                    LiveSideRow(card.homeAbbr, card.homeScore, if (live) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant)
-                    LiveSideRow(card.awayAbbr ?: card.away.orEmpty(), card.awayScore, MaterialTheme.colorScheme.onSurfaceVariant)
+                    LiveSideRow(card.homeAbbr, Spoiler.mask(card.homeScore, spoiler), if (live) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant)
+                    LiveSideRow(card.awayAbbr ?: card.away.orEmpty(), Spoiler.mask(card.awayScore, spoiler), MaterialTheme.colorScheme.onSurfaceVariant)
                 } else {
                     // A programme with no two sides (a race, qualifying, a draft
                     // round) is one titled line, not two empty ones (M43).
@@ -800,46 +891,54 @@ private fun LiveSideRow(abbr: String, score: String?, color: Color) {
 /** Analyst dashboard panel for the featured match on the hub. */
 @Composable
 internal fun AnalystDesk(match: SportsFeed.Match, board: SportsFeed.Board, now: Long, compact: Boolean = false) {
-    val insights = SportsAnalyst.insights(board)
-    val verdict = SportsAnalyst.verdict(board)
+    // The desk describes the card above it, not the board's own featured match.
+    val focused = board.copy(featured = match)
+    val insights = SportsAnalyst.insights(focused)
+    val verdict = SportsAnalyst.verdict(focused)
     val hasContent = verdict != null || insights.isNotEmpty() || match.players.isNotEmpty() || match.injuries.isNotEmpty() ||
         match.stats.isNotEmpty() || match.predictor != null || match.plays.isNotEmpty() || match.h2h.isNotEmpty()
     if (!hasContent) return
-    val matchup = "${match.home.name} v ${match.away.name}".uppercase(Locale.US)
+    val matchup = "${match.home.name} ${stringResource(R.string.sports_versus)} ${match.away.name}".uppercase(Locale.US)
     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-        SectionHead("match analysis", matchup)
+        SectionHead(stringResource(R.string.sports_match_analysis), matchup)
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
             Column(Modifier.weight(1.2f), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                VerdictCard(match, board)
+                VerdictCard(match, focused)
                 if (match.predictor != null || match.stats.isNotEmpty()) {
-                    ReadPanel("match stats", if (match.live) "live" else "comparison") {
+                    ReadPanel(
+                        stringResource(R.string.sports_match_stats),
+                        if (match.live) stringResource(R.string.sports_live_tag) else stringResource(R.string.sports_comparison),
+                    ) {
                         match.predictor?.let { WinProbabilityBar(match); if (match.stats.isNotEmpty()) Spacer(Modifier.height(8.dp)) }
                         if (match.stats.isNotEmpty()) TeamStatsBars(match)
                     }
                 }
                 if (match.h2h.isNotEmpty()) {
-                    ReadPanel("head to head", "last ${match.h2h.size.coerceAtMost(5)}") { H2HBlock(match) }
+                    ReadPanel(
+                        stringResource(R.string.sports_head_to_head),
+                        stringResource(R.string.sports_last_count, match.h2h.size.coerceAtMost(5)),
+                    ) { H2HBlock(match) }
                 }
                 if (!compact && match.plays.isNotEmpty()) {
-                    ReadPanel("key moments") { KeyMoments(match.plays.take(5)) }
+                    ReadPanel(stringResource(R.string.sports_key_moments)) { KeyMoments(match.plays.take(5)) }
                 }
             }
             Column(Modifier.weight(0.8f), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 if (!compact && match.shots.isNotEmpty()) {
-                    ReadPanel("shot / event map") { ShotChart(match) }
+                    ReadPanel(stringResource(R.string.sports_shot_map)) { ShotChart(match) }
                 }
                 if (match.players.isNotEmpty()) {
-                    ReadPanel("key players") { PlayersStrip(match.players.take(if (compact) 3 else 4)) }
+                    ReadPanel(stringResource(R.string.sports_key_players)) { PlayersStrip(match.players.take(if (compact) 3 else 4), columns = 1) }
                 } else if (insights.isNotEmpty()) {
-                    ReadPanel("analysis notes") { insights.take(3).forEach { InsightLine(it) } }
+                    ReadPanel(stringResource(R.string.sports_analysis_notes)) { insights.take(3).forEach { InsightLine(it) } }
                 }
                 if (!compact && match.lineups.isNotEmpty()) {
-                    ReadPanel("lineups / rosters") { LineupsBlock(match) }
+                    ReadPanel(stringResource(R.string.sports_lineups)) { LineupsBlock(match) }
                 }
                 if (match.injuries.isNotEmpty()) {
-                    ReadPanel("team news") { match.injuries.take(if (compact) 3 else 4).forEach { InjuryLine(it) } }
+                    ReadPanel(stringResource(R.string.sports_team_news)) { match.injuries.take(if (compact) 3 else 4).forEach { InjuryLine(it) } }
                 }
-                if (!compact) match.gameInfo?.let { info -> ReadPanel("game info") { GameInfoBlock(info) } }
+                if (!compact) match.gameInfo?.let { info -> ReadPanel(stringResource(R.string.sports_game_info)) { GameInfoBlock(info) } }
                 DataFreshness(board.updated)
             }
         }
@@ -855,36 +954,12 @@ private fun SectionHead(
     onAction: () -> Unit = {},
 ) {
     Row(Modifier.fillMaxWidth().height(28.dp), verticalAlignment = Alignment.CenterVertically) {
-        var titleFocused by remember { mutableStateOf(false) }
-        if (action != null) {
-            Focusable(
-                modifier = Modifier.height(28.dp),
-                shape = RoundedCornerShape(Radii.sm),
-                baseBorder = Color.Transparent,
-                focusBorder = MaterialTheme.colorScheme.focus,
-                background = if (titleFocused) MaterialTheme.colorScheme.onSurface else Color.Transparent,
-                scaleTo = 1.02f,
-                onFocus = { titleFocused = it },
-                onClick = onAction,
-            ) {
-                Row(Modifier.fillMaxHeight().padding(horizontal = 6.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Box(Modifier.width(3.dp).height(16.dp).background(if (titleFocused) MaterialTheme.colorScheme.background else MaterialTheme.colorScheme.primary))
-                    Spacer(Modifier.width(8.dp))
-                    Txt(title.uppercase(Locale.US), cond(18.sp, if (titleFocused) MaterialTheme.colorScheme.background else MaterialTheme.colorScheme.onSurface, 3.sp), maxLines = 1)
-                    if (trailing != null) {
-                        Spacer(Modifier.width(8.dp))
-                        Txt(trailing.uppercase(Locale.US), cond(11.sp, if (titleFocused) MaterialTheme.colorScheme.background.copy(alpha = 0.7f) else MaterialTheme.colorScheme.muted, 1.8.sp), maxLines = 1)
-                    }
-                }
-            }
-        } else {
-            Box(Modifier.width(3.dp).height(16.dp).background(MaterialTheme.colorScheme.primary))
+        Box(Modifier.width(3.dp).height(16.dp).background(MaterialTheme.colorScheme.primary))
+        Spacer(Modifier.width(8.dp))
+        Txt(title.uppercase(Locale.US), cond(18.sp, MaterialTheme.colorScheme.onSurface, 3.sp), maxLines = 1)
+        if (trailing != null) {
             Spacer(Modifier.width(8.dp))
-            Txt(title.uppercase(Locale.US), cond(18.sp, MaterialTheme.colorScheme.onSurface, 3.sp), maxLines = 1)
-            if (trailing != null) {
-                Spacer(Modifier.width(8.dp))
-                Txt(trailing.uppercase(Locale.US), cond(11.sp, MaterialTheme.colorScheme.muted, 1.8.sp), maxLines = 1)
-            }
+            Txt(trailing.uppercase(Locale.US), cond(11.sp, MaterialTheme.colorScheme.muted, 1.8.sp), maxLines = 1)
         }
         Spacer(Modifier.weight(1f))
         if (action != null) {
@@ -894,7 +969,7 @@ private fun SectionHead(
                 baseBorder = Color.Transparent,
                 focusBorder = MaterialTheme.colorScheme.focus,
                 background = MaterialTheme.colorScheme.background.copy(alpha = 0.3f),
-                scaleTo = 1.06f,
+                scaleTo = FocusScale.chip,
                 onClick = onAction,
             ) {
                 Row(
@@ -907,6 +982,20 @@ private fun SectionHead(
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun GroupRowHeader(name: String, count: Int) {
+    Row(
+        Modifier.fillMaxWidth().padding(top = 6.dp, bottom = 2.dp).height(20.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Txt(name.uppercase(Locale.US), cond(12.sp, MaterialTheme.colorScheme.primary, 2.2.sp), maxLines = 1)
+        Spacer(Modifier.width(6.dp))
+        Txt("$count", cond(10.sp, MaterialTheme.colorScheme.muted, 1.4.sp), maxLines = 1)
+        Spacer(Modifier.width(8.dp))
+        Hairline(Modifier.weight(1f))
     }
 }
 
@@ -930,13 +1019,15 @@ private fun DayHeader(day: String, count: Int) {
 private fun FixtureLine(card: HomeScoreCard, now: Long, onClick: () -> Unit) {
     val live = card.state == HomeScoreCard.State.LIVE
     val done = card.state == HomeScoreCard.State.DONE
+    val spoiler = LocalSpoilerFree.current
     val homeTint = readable(card.homeColor?.let { argb(it) } ?: MaterialTheme.colorScheme.onSurfaceVariant)
     val awayTint = readable(card.awayColor?.let { argb(it) } ?: MaterialTheme.colorScheme.onSurfaceVariant)
     Focusable(
         modifier = Modifier.fillMaxWidth().height(52.dp),
         shape = RoundedCornerShape(Radii.md),
+        focusBorder = MaterialTheme.colorScheme.focus,
         background = MaterialTheme.colorScheme.background.copy(alpha = 0.36f),
-        scaleTo = 1.012f,
+        scaleTo = FocusScale.row,
         onClick = onClick,
     ) {
         Row(
@@ -946,8 +1037,8 @@ private fun FixtureLine(card: HomeScoreCard, now: Long, onClick: () -> Unit) {
             Box(Modifier.width(48.dp)) {
                 Txt(
                     when {
-                        live -> "LIVE"
-                        done -> "FT"
+                        live -> stringResource(R.string.sports_live_title)
+                        done -> stringResource(R.string.sports_ft)
                         else -> sportTime(card.start)
                     },
                     digits(
@@ -974,7 +1065,7 @@ private fun FixtureLine(card: HomeScoreCard, now: Long, onClick: () -> Unit) {
                     Txt(card.homeAbbr.uppercase(Locale.US), cond(13.sp, MaterialTheme.colorScheme.onSurface, 1.sp), maxLines = 1)
                     Spacer(Modifier.width(8.dp))
                     Txt(
-                        if (done) "${card.homeScore ?: "-"} - ${card.awayScore ?: "-"}" else "v",
+                        if (done && !spoiler) "${card.homeScore ?: "-"} - ${card.awayScore ?: "-"}" else stringResource(R.string.sports_versus),
                         cond(11.sp, if (done) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.muted, 0.8.sp),
                         maxLines = 1,
                         align = TextAlign.Center,
@@ -1030,6 +1121,7 @@ private fun ChannelTag(channel: Channel?, done: Boolean) {
  */
 @Composable
 private fun ResultTile(card: HomeScoreCard, now: Long, modifier: Modifier = Modifier, onClick: () -> Unit) {
+    val spoiler = LocalSpoilerFree.current
     val homeScore = card.homeScore?.toIntOrNull()
     val awayScore = card.awayScore?.toIntOrNull()
     val homeWon = homeScore != null && awayScore != null && homeScore > awayScore
@@ -1037,7 +1129,9 @@ private fun ResultTile(card: HomeScoreCard, now: Long, modifier: Modifier = Modi
     Focusable(
         modifier = modifier.height(96.dp),
         shape = RoundedCornerShape(Radii.md),
+        focusBorder = MaterialTheme.colorScheme.focus,
         background = MaterialTheme.colorScheme.background.copy(alpha = 0.36f),
+        scaleTo = FocusScale.card,
         onClick = onClick,
     ) {
         Column(Modifier.fillMaxSize().padding(horizontal = 10.dp, vertical = 8.dp)) {
@@ -1050,19 +1144,19 @@ private fun ResultTile(card: HomeScoreCard, now: Long, modifier: Modifier = Modi
                     maxLines = 1,
                     modifier = Modifier.weight(1f),
                 )
-                Txt("FT", cond(9.sp, MaterialTheme.colorScheme.muted, 1.6.sp), maxLines = 1)
+                Txt(stringResource(R.string.sports_ft), cond(11.sp, MaterialTheme.colorScheme.muted, 1.6.sp), maxLines = 1)
             }
             Spacer(Modifier.weight(1f))
-            ResultLine(card.homeAbbr, card.homeScore, homeWon || !awayWon)
+            ResultLine(card.homeAbbr, Spoiler.mask(card.homeScore, spoiler), !spoiler && (homeWon || !awayWon))
             ResultLine(
                 card.awayAbbr ?: teamAbbr(card.away.orEmpty()),
-                card.awayScore,
-                awayWon || !homeWon,
+                Spoiler.mask(card.awayScore, spoiler),
+                !spoiler && (awayWon || !homeWon),
             )
             Spacer(Modifier.weight(1f))
             Txt(
                 "${sportDay(card.start, now)}  -  ${sportTime(card.start)}",
-                cond(9.sp, MaterialTheme.colorScheme.muted, 1.4.sp),
+                cond(11.sp, MaterialTheme.colorScheme.muted, 1.4.sp),
                 maxLines = 1,
             )
         }
@@ -1092,8 +1186,9 @@ private fun MoreLine(label: String, onClick: () -> Unit) {
         modifier = Modifier.fillMaxWidth().height(34.dp),
         shape = RoundedCornerShape(Radii.md),
         baseBorder = Color.Transparent,
+        focusBorder = MaterialTheme.colorScheme.focus,
         background = MaterialTheme.colorScheme.background.copy(alpha = 0.26f),
-        scaleTo = 1.012f,
+        scaleTo = FocusScale.row,
         onClick = onClick,
     ) {
         Row(
@@ -1116,7 +1211,10 @@ private fun FilterChips(
     sportIcons: Boolean = false,
     onSelect: (String?) -> Unit,
 ) {
-    LazyRow(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+    LazyRow(
+        horizontalArrangement = Arrangement.spacedBy(4.dp),
+        contentPadding = PaddingValues(horizontal = Space.xs, vertical = Space.xxs),
+    ) {
         item("all") { FilterChip(allLabel, selected == null, null) { onSelect(null) } }
         items(options, key = { "opt:${it.first}" }) { (key, label) ->
             FilterChip(label, selected == key, if (sportIcons) key else null) { onSelect(key) }
@@ -1126,13 +1224,19 @@ private fun FilterChips(
 
 @Composable
 private fun FilterChip(label: String, active: Boolean, sportKey: String?, onClick: () -> Unit) {
+    var focused by remember(label) { mutableStateOf(false) }
     Focusable(
         modifier = Modifier.height(34.dp),
-        shape = RoundedCornerShape(17.dp),
-        baseBorder = if (active) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outline,
+        shape = RoundedCornerShape(Radii.pill),
+        baseBorder = if (active) MaterialTheme.colorScheme.primary.copy(alpha = 0.85f) else MaterialTheme.colorScheme.outline,
         focusBorder = MaterialTheme.colorScheme.focus,
-        background = if (active) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.background.copy(alpha = 0.3f),
-        scaleTo = 1.05f,
+        background = when {
+            focused -> MaterialTheme.colorScheme.primary
+            active -> MaterialTheme.colorScheme.primary.copy(alpha = 0.16f)
+            else -> MaterialTheme.colorScheme.background.copy(alpha = 0.3f)
+        },
+        scaleTo = FocusScale.chip,
+        onFocus = { focused = it },
         onClick = onClick,
     ) {
         Row(
@@ -1143,7 +1247,19 @@ private fun FilterChip(label: String, active: Boolean, sportKey: String?, onClic
                 SportIcon(sportKey, 22.dp)
                 Spacer(Modifier.width(6.dp))
             }
-            Txt(label.uppercase(Locale.US), cond(12.sp, if (active) MaterialTheme.colorScheme.background else MaterialTheme.colorScheme.onSurfaceVariant, 1.8.sp), maxLines = 1)
+            Txt(
+                label.uppercase(Locale.US),
+                cond(
+                    12.sp,
+                    when {
+                        focused -> MaterialTheme.colorScheme.onPrimary
+                        active -> MaterialTheme.colorScheme.primary
+                        else -> MaterialTheme.colorScheme.onSurfaceVariant
+                    },
+                    1.8.sp,
+                ),
+                maxLines = 1,
+            )
         }
     }
 }
@@ -1158,7 +1274,9 @@ private fun LeagueTile(summary: Sports.LeagueSummary, modifier: Modifier = Modif
     Focusable(
         modifier = modifier.height(LEAGUE_TILE_HEIGHT),
         shape = RoundedCornerShape(Radii.md),
+        focusBorder = MaterialTheme.colorScheme.focus,
         background = MaterialTheme.colorScheme.background.copy(alpha = 0.36f),
+        scaleTo = FocusScale.card,
         onClick = onClick,
     ) {
         Column(Modifier.fillMaxSize().padding(horizontal = 10.dp, vertical = 8.dp)) {
@@ -1167,7 +1285,7 @@ private fun LeagueTile(summary: Sports.LeagueSummary, modifier: Modifier = Modif
                 Spacer(Modifier.width(8.dp))
                 Column(Modifier.weight(1f)) {
                     Txt(summary.league.short.uppercase(Locale.US), cond(14.sp, MaterialTheme.colorScheme.onSurface, 1.2.sp), maxLines = 1)
-                    Txt(summary.league.name.uppercase(Locale.US), cond(9.sp, MaterialTheme.colorScheme.muted, 1.1.sp), maxLines = 1)
+                    Txt(summary.league.name.uppercase(Locale.US), cond(11.sp, MaterialTheme.colorScheme.muted, 1.1.sp), maxLines = 1)
                 }
                 if (live) {
                     GlyphIcon(Glyph.Sensors, 11.dp, MaterialTheme.colorScheme.secondary)
@@ -1180,11 +1298,19 @@ private fun LeagueTile(summary: Sports.LeagueSummary, modifier: Modifier = Modif
 }
 
 @Composable
-private fun SeeAllTile(label: String, sub: String, modifier: Modifier = Modifier, onClick: () -> Unit) {
+private fun SeeAllTile(
+    label: String,
+    sub: String,
+    modifier: Modifier = Modifier,
+    height: Dp = LEAGUE_TILE_HEIGHT,
+    onClick: () -> Unit,
+) {
     Focusable(
-        modifier = modifier.height(LEAGUE_TILE_HEIGHT),
+        modifier = modifier.height(height),
         shape = RoundedCornerShape(Radii.md),
+        focusBorder = MaterialTheme.colorScheme.focus,
         background = MaterialTheme.colorScheme.background.copy(alpha = 0.26f),
+        scaleTo = FocusScale.card,
         onClick = onClick,
     ) {
         Column(
@@ -1194,17 +1320,18 @@ private fun SeeAllTile(label: String, sub: String, modifier: Modifier = Modifier
             GlyphIcon(Glyph.Arrow, 18.dp, MaterialTheme.colorScheme.primary)
             Column {
                 Txt(label, cond(14.sp, MaterialTheme.colorScheme.onSurface, 1.8.sp), maxLines = 1)
-                Txt(sub.uppercase(Locale.US), cond(9.sp, MaterialTheme.colorScheme.primary, 1.4.sp), maxLines = 1)
+                Txt(sub.uppercase(Locale.US), cond(11.sp, MaterialTheme.colorScheme.primary, 1.4.sp), maxLines = 1)
             }
         }
     }
 }
 
+@Composable
 private fun leagueLine(summary: Sports.LeagueSummary): String = when {
-    summary.live > 0 && summary.upcoming > 0 -> "${summary.live} LIVE  -  ${summary.upcoming} UPCOMING"
-    summary.live > 0 -> "${summary.live} LIVE NOW"
-    summary.upcoming > 0 -> "${summary.upcoming} UPCOMING"
-    else -> "NO FIXTURES AHEAD"
+    summary.live > 0 && summary.upcoming > 0 -> stringResource(R.string.sports_league_live_upcoming, summary.live, summary.upcoming)
+    summary.live > 0 -> stringResource(R.string.sports_league_live_now, summary.live)
+    summary.upcoming > 0 -> stringResource(R.string.sports_league_upcoming, summary.upcoming)
+    else -> stringResource(R.string.sports_league_none)
 }
 
 @Composable
@@ -1218,20 +1345,32 @@ private fun fixtureColor(summary: Sports.LeagueSummary): Color = when {
 private fun LeagueDirectory(rows: List<Sports.LeagueSummary>, onLeague: (Sports.LeagueSummary) -> Unit) {
     if (rows.isEmpty()) {
         EmptyPanel(
-            title = "No Matching Leagues",
-            message = "Clear the search or select a different sport.",
+            title = stringResource(R.string.sports_no_leagues_title),
+            message = stringResource(R.string.sports_no_leagues_body),
         )
         return
+    }
+    val grouped = remember(rows) {
+        val order = LinkedHashMap<String, MutableList<Sports.LeagueSummary>>()
+        rows.forEach { row -> order.getOrPut(row.league.sportLabel) { mutableListOf() }.add(row) }
+        order.toList()
     }
     LazyVerticalGrid(
         columns = GridCells.Fixed(4),
         modifier = Modifier.fillMaxSize(),
-        contentPadding = PaddingValues(top = 0.dp, bottom = TvLayout.shelfEndPadding),
+        contentPadding = PaddingValues(start = Space.xs, end = Space.xs, top = Space.xs, bottom = TvLayout.shelfEndPadding),
         horizontalArrangement = Arrangement.spacedBy(TvLayout.shelfDenseGap),
         verticalArrangement = Arrangement.spacedBy(TvLayout.shelfDenseGap),
     ) {
-        items(rows, key = { it.league.key }) { summary ->
-            LeagueTile(summary, Modifier.fillMaxWidth()) { onLeague(summary) }
+        grouped.forEachIndexed { index, (sport, list) ->
+            if (grouped.size > 1) {
+                item(key = "sport-$index-$sport", span = { GridItemSpan(maxLineSpan) }, contentType = "header") {
+                    GroupRowHeader(sport, list.size)
+                }
+            }
+            items(list, key = { it.league.key }, contentType = { "league" }) { summary ->
+                LeagueTile(summary, Modifier.fillMaxWidth()) { onLeague(summary) }
+            }
         }
     }
 }
@@ -1256,13 +1395,17 @@ private fun LeaguePage(
     val failed = state.sportBoardErrors[league.key] != null
     val hasFeed = SportsFeed.hasFeed(league.key)
     // The league is a key too: two leagues with the same inputs must never share one cached card list (M44).
-    val cards = remember(league, board, state.homeFixtures, events, now, channels, state.iptvLoading) {
-        val fixtures = board?.matches.orEmpty().map { SportsFeed.Fixture(league, it) } +
-            state.homeFixtures.filter { it.league.key == league.key }
-        homeScoreCards(
-            fixtures, events.filter { it.info.leagueKey == league.key }, now, limit = 40,
-            channels = channels, channelsLoading = state.iptvLoading && channels.isEmpty(),
-        )
+    // Compute off the main thread so 20 s clock ticks never tokenize sports channels during composition.
+    var cards by remember(league.key) { mutableStateOf<List<HomeScoreCard>>(emptyList()) }
+    LaunchedEffect(league, board, state.homeFixtures, events, now, channels, state.iptvLoading) {
+        cards = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
+            val fixtures = board?.matches.orEmpty().map { SportsFeed.Fixture(league, it) } +
+                state.homeFixtures.filter { it.league.key == league.key }
+            homeScoreCards(
+                fixtures, events.filter { it.info.leagueKey == league.key }, now, limit = 40,
+                channels = channels, channelsLoading = state.iptvLoading && channels.isEmpty(),
+            )
+        }
     }
     val live = cards.count { it.state == HomeScoreCard.State.LIVE }
     val onTv = cards.count { it.channel != null }
@@ -1293,22 +1436,22 @@ private fun LeaguePage(
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     GlyphIcon(Glyph.Sensors, 13.dp, MaterialTheme.colorScheme.secondary)
                     Spacer(Modifier.width(4.dp))
-                    Txt("$live LIVE NOW", cond(14.sp, MaterialTheme.colorScheme.onSurface, 2.sp), maxLines = 1)
+                    Txt(stringResource(R.string.sports_league_live_now, live), cond(14.sp, MaterialTheme.colorScheme.onSurface, 2.sp), maxLines = 1)
                 }
             }
-            Txt("$onTv ON YOUR CHANNELS", cond(11.sp, MaterialTheme.colorScheme.muted, 1.6.sp), maxLines = 1)
+            Txt(stringResource(R.string.sports_on_your_channels, onTv), cond(11.sp, MaterialTheme.colorScheme.muted, 1.6.sp), maxLines = 1)
         }
     }
 
     // The four counts sit in one band, so the page answers "is it on, when, and where"
     // before the viewer reads a single fixture.
     Row(Modifier.fillMaxWidth().height(44.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-        LeagueStat("$live", "live", if (live > 0) MaterialTheme.colorScheme.secondary else MaterialTheme.colorScheme.muted, Modifier.weight(1f))
-        LeagueStat("$today", "today", MaterialTheme.colorScheme.onSurface, Modifier.weight(1f))
-        LeagueStat("${cards.size}", "this week", MaterialTheme.colorScheme.onSurface, Modifier.weight(1f))
+        LeagueStat("$live", stringResource(R.string.sports_live), if (live > 0) MaterialTheme.colorScheme.secondary else MaterialTheme.colorScheme.muted, Modifier.weight(1f))
+        LeagueStat("$today", stringResource(R.string.sports_stat_today), MaterialTheme.colorScheme.onSurface, Modifier.weight(1f))
+        LeagueStat("${cards.size}", stringResource(R.string.sports_stat_this_week), MaterialTheme.colorScheme.onSurface, Modifier.weight(1f))
         LeagueStat(
             next?.let { sportTime(it.start) } ?: "-",
-            if (next != null) "next" else "next match",
+            if (next != null) stringResource(R.string.sports_stat_next) else stringResource(R.string.sports_stat_next_match),
             MaterialTheme.colorScheme.primary,
             Modifier.weight(1f),
         )
@@ -1318,9 +1461,9 @@ private fun LeaguePage(
     val data = board
     if (cards.isEmpty() && data == null && (!hasFeed || failed)) {
         EmptyPanel(
-            title = "No ${league.short} Fixtures",
-            message = "No ${league.name} matches are scheduled in your guide for the coming days.",
-            action = if (channels.isNotEmpty()) "Sports channels" else null,
+            title = stringResource(R.string.sports_no_league_fixtures_title, league.short),
+            message = stringResource(R.string.sports_no_league_fixtures_body, league.name),
+            action = if (channels.isNotEmpty()) stringResource(R.string.sports_sports_channels) else null,
             onAction = onChannels,
         )
         return
@@ -1329,46 +1472,77 @@ private fun LeaguePage(
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
         verticalArrangement = Arrangement.spacedBy(TvLayout.shelfRowSpacing),
-        contentPadding = PaddingValues(bottom = TvLayout.shelfEndPadding),
+        contentPadding = PaddingValues(start = Space.xs, end = Space.xs, top = Space.xxs, bottom = TvLayout.shelfEndPadding),
     ) {
         data?.featured?.let { match ->
             val homeRank = data.standings.firstOrNull { sameTeamName(it.team, match.home.name) }
             val awayRank = data.standings.firstOrNull { sameTeamName(it.team, match.away.name) }
-            item("spotlight") { MatchSpotlight(match, homeRank = homeRank, awayRank = awayRank) }
+            item("spotlight") {
+                Focusable(
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(Radii.lg),
+                    baseBorder = Color.Transparent,
+                    focusBorder = MaterialTheme.colorScheme.focus,
+                    background = Color.Transparent,
+                    scaleTo = FocusScale.none,
+                    onClick = {},
+                ) {
+                    MatchSpotlight(match, homeRank = homeRank, awayRank = awayRank)
+                }
+            }
             item("verdict") { VerdictCard(match, data) }
             if (match.predictor != null || match.stats.isNotEmpty()) {
                 item("match-stats") {
-                    ReadPanel("match stats", if (match.live) "live" else "comparison") {
+                    ReadPanel(
+                        stringResource(R.string.sports_match_stats),
+                        if (match.live) stringResource(R.string.sports_live_tag) else stringResource(R.string.sports_comparison),
+                    ) {
                         match.predictor?.let { WinProbabilityBar(match); Spacer(Modifier.height(12.dp)) }
                         if (match.stats.isNotEmpty()) TeamStatsBars(match)
                     }
                 }
             }
             if (match.plays.isNotEmpty()) {
-                item("plays") { ReadPanel("key moments", "latest plays") { KeyMoments(match.plays) } }
+                item("plays") {
+                    ReadPanel(stringResource(R.string.sports_key_moments), stringResource(R.string.sports_latest_plays)) { KeyMoments(match.plays) }
+                }
             }
             if (match.shots.isNotEmpty()) {
-                item("shots") { ReadPanel("shot / event map", "feed coordinates") { ShotChart(match) } }
+                item("shots") {
+                    ReadPanel(stringResource(R.string.sports_shot_map), stringResource(R.string.sports_feed_coordinates)) { ShotChart(match) }
+                }
             }
             if (match.lineups.isNotEmpty()) {
-                item("lineups") { ReadPanel("lineups / rosters") { LineupsBlock(match) } }
+                item("lineups") { ReadPanel(stringResource(R.string.sports_lineups)) { LineupsBlock(match) } }
             }
             if (match.h2h.isNotEmpty()) {
-                item("h2h") { ReadPanel("head to head", "last ${match.h2h.size.coerceAtMost(5)} meetings") { H2HBlock(match) } }
+                item("h2h") {
+                    ReadPanel(
+                        stringResource(R.string.sports_head_to_head),
+                        stringResource(R.string.sports_last_meetings, match.h2h.size.coerceAtMost(5)),
+                    ) { H2HBlock(match) }
+                }
             }
             match.gameInfo?.let { info ->
-                item("game-info") { ReadPanel("game info") { GameInfoBlock(info) } }
+                item("game-info") { ReadPanel(stringResource(R.string.sports_game_info)) { GameInfoBlock(info) } }
             }
         }
 
         if (cards.isNotEmpty()) {
             item("games-h") {
-                SectionHead("fixtures", "${cards.size} this week", "channels", onChannels)
+                SectionHead(
+                    stringResource(R.string.sports_section_fixtures),
+                    stringResource(R.string.sports_this_week_count, cards.size),
+                    stringResource(R.string.sports_channels_action),
+                    onChannels,
+                )
             }
             cards.groupBy {
-                if (it.state == HomeScoreCard.State.LIVE) "LIVE NOW" else sportDay(it.start, now)
+                if (it.state == HomeScoreCard.State.LIVE) LIVE_DAY_KEY else sportDay(it.start, now)
             }.forEach { (day, list) ->
-                item("gday-$day") { DayHeader(day, list.size) }
+                item("gday-$day") {
+                    DayHeader(if (day == LIVE_DAY_KEY) stringResource(R.string.sports_live_now) else day, list.size)
+                }
                 items(list, key = { "g-${it.key}" }) { card -> FixtureLine(card, now) { onCard(card) } }
             }
         }
@@ -1376,10 +1550,13 @@ private fun LeaguePage(
         when {
             data != null -> {
                 val featured = data.featured
-                val insights = SportsAnalyst.insights(data).filter { it.title !in setOf("HEAD TO HEAD", "VERDICT", "MARKET", "RECENT FORM", "TABLE") }
+                val insights = SportsAnalyst.insights(data).filter { it.title !in setOf("HEAD TO HEAD", "VERDICT", "MARKET", "RECENT FORM", "TABLE", "TEAM NEWS") }
                 if (data.standings.isNotEmpty()) {
                     item("table") {
-                        ReadPanel("standings", "${data.standings.size} teams") {
+                        ReadPanel(
+                            stringResource(R.string.sports_standings),
+                            stringResource(R.string.sports_teams_count, data.standings.size),
+                        ) {
                             StandingsTable(
                                 data.standings.take(12),
                                 highlight = setOfNotNull(featured?.home?.name, featured?.away?.name),
@@ -1389,23 +1566,23 @@ private fun LeaguePage(
                 }
                 if (insights.isNotEmpty()) {
                     item("insights") {
-                        ReadPanel("analysis notes") { insights.forEach { InsightLine(it) } }
+                        ReadPanel(stringResource(R.string.sports_analysis_notes)) { insights.forEach { InsightLine(it) } }
                     }
                 }
                 featured?.players?.takeIf { it.isNotEmpty() }?.let { players ->
-                    item("players") { ReadPanel("key players") { PlayersStrip(players.take(6)) } }
+                    item("players") { ReadPanel(stringResource(R.string.sports_key_players)) { PlayersStrip(players.take(6)) } }
                 }
                 featured?.injuries?.takeIf { it.isNotEmpty() }?.let { injuries ->
                     item("injuries") {
-                        ReadPanel("team news") { injuries.take(6).forEach { InjuryLine(it) } }
+                        ReadPanel(stringResource(R.string.sports_team_news)) { injuries.take(6).forEach { InjuryLine(it) } }
                     }
                 }
                 item("freshness") { DataFreshness(data.updated, Modifier.padding(top = 6.dp)) }
             }
             hasFeed && failed -> item("feed-error") {
-                FeedNote("Scores and standings are unavailable. They'll update automatically.")
+                FeedNote(stringResource(R.string.sports_feed_unavailable))
             }
-            hasFeed -> item("feed-loading") { FeedNote("Loading scores and standings...") }
+            hasFeed -> item("feed-loading") { FeedNote(stringResource(R.string.sports_loading_standings)) }
         }
     }
 }
@@ -1446,9 +1623,9 @@ private fun ReadPanel(title: String, trailing: String? = null, content: @Composa
         modifier = Modifier.fillMaxWidth(),
         shape = RoundedCornerShape(Radii.lg),
         baseBorder = MaterialTheme.colorScheme.outlineVariant,
-        focusBorder = MaterialTheme.colorScheme.primary.copy(alpha = 0.7f),
+        focusBorder = MaterialTheme.colorScheme.focus,
         background = MaterialTheme.colorScheme.background.copy(alpha = 0.34f),
-        scaleTo = 1f,
+        scaleTo = FocusScale.none,
         onClick = {},
     ) {
         Column(Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 10.dp)) {

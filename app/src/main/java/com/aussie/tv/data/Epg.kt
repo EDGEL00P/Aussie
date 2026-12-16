@@ -1,7 +1,6 @@
 package com.aussie.tv.data
 
 import android.content.Context
-import android.util.Base64
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ensureActive
@@ -72,18 +71,14 @@ object EpgRepository {
         // A free guide already downloaded for a market the playlist still has
         // stays, even when its channels now have rows. Choosing by the gaps
         // alone would drop a guide the moment it worked, and its rows with it.
-        val kept = FREE_GUIDES.filter { it.url in stored && it.market in markets }
+        val kept = FREE_GUIDES.filter { EpgDatabase.sourceKey(it.url) in stored && it.market in markets }
         var urls = (ownSources(prefs, iptv) + kept).distinctBy { it.url }
         // No guide of its own: every channel is a gap, so the markets decide.
         if (urls.isEmpty()) urls = freeGuidesFor(gapCounts(channels, emptyMap(), emptySet()), hasCallsigns(channels))
 
         if (urls.isEmpty()) {
             if (!network) return@withContext null
-            val guides = if (hasXtream(prefs)) {
-                loadXtream(prefs, sportsFirst(channels).take(MAX_XTREAM_TARGETS))
-            } else {
-                sportsFirst(channels).take(24).map { ChannelGuide(it, emptyList()) }
-            }
+            val guides = sportsFirst(channels).take(24).map { ChannelGuide(it, emptyList()) }
             return@withContext EpgLoadResult(
                 guides = guides,
                 matches = emptyList(),
@@ -92,22 +87,23 @@ object EpgRepository {
             )
         }
 
-        if (network) db.keepOnly(urls.map { it.url })
+        if (network) db.keepOnly(urls.map { EpgDatabase.sourceKey(it.url) })
         if (!network && stored.values.none { it.programmes > 0 }) return@withContext null
 
         // A guide is fetched for the markets whose channels still have no
         // programmes, not for every market the playlist has channels in.
+        val overrides = SettingsStore.parseEpgOverrides(prefs.epgOverrides)
         val signature = playlistSignature(channels)
         if (network) refresh(db, urls, channels, signature, now, force, from, until)
-        var matched = matchAll(db, urls, channels)
+        var matched = matchAll(db, urls, channels, overrides)
         if (network) {
             val extra = freeGuidesFor(gapCounts(channels, matched.matches, matched.filled), hasCallsigns(channels))
                 .filter { free -> urls.none { it.url == free.url } }
             if (extra.isNotEmpty()) {
                 urls = urls + extra
-                db.keepOnly(urls.map { it.url })
+                db.keepOnly(urls.map { EpgDatabase.sourceKey(it.url) })
                 refresh(db, extra, channels, signature, now, force, from, until)
-                matched = matchAll(db, urls, channels)
+                matched = matchAll(db, urls, channels, overrides)
             }
         }
         val labels = urls.map { it.label }
@@ -133,8 +129,21 @@ object EpgRepository {
         val epgIds = targets.mapNotNull { it.epgId }.distinct()
         val window = db.window(epgIds, from, until, MAX_LOADED_PROGRAMMES)
         val rows = window.rows
-        val guides = targets.map { channel ->
+        var guides = targets.map { channel ->
             ChannelGuide(channel.titled(titles[channel.id]), rows[channel.epgId].orEmpty())
+        }
+        // Xtream XMLTV is primary, but some panels expose broken/empty xmltv.php
+        // while per-channel short EPG still works. Fill only empty rows.
+        if (network && IptvRepository.isXtream(prefs)) {
+            val need = guides.filter { it.programs.isEmpty() && it.channel.id.startsWith("x:") }
+                .take(MAX_XTREAM_TARGETS)
+                .map { it.channel }
+            if (need.isNotEmpty()) {
+                val fallback = loadXtream(prefs, need).associateBy { it.channel.id }
+                if (fallback.isNotEmpty()) {
+                    guides = guides.map { guide -> fallback[guide.channel.id]?.takeIf { it.programs.isNotEmpty() } ?: guide }
+                }
+            }
         }
         EpgLoadResult(
             guides = guides,
@@ -147,7 +156,7 @@ object EpgRepository {
                 guides = guides,
                 sources = labels,
                 bytes = db.bytes(),
-                loaded = rows.values.sumOf { it.size },
+                loaded = maxOf(rows.values.sumOf { it.size }, guides.sumOf { it.programs.size }),
                 dropped = window.truncated,
             ),
         )
@@ -195,11 +204,12 @@ object EpgRepository {
             .mapNotNullTo(HashSet()) { it.epgId }
         val wantedKeys = HashSet<String>(channels.size)
         val wantedSigns = HashSet<String>()
+        val catalogSigns = catalogue.mapNotNullTo(HashSet()) { EpgExact.callsignOf(it) }
         for (ch in channels) {
             if (isEventSlot(ch)) continue
             EpgExact.key(ch.name).takeIf { it.isNotEmpty() }?.let(wantedKeys::add)
             ch.epgAliases.forEach { EpgExact.key(it).takeIf { k -> k.isNotEmpty() }?.let(wantedKeys::add) }
-            EpgExact.callsign(ch.name)?.let(wantedSigns::add)
+            EpgExact.callsign(ch.name, catalogSigns)?.let(wantedSigns::add)
         }
         for (entry in catalogue) {
             if (entry.id in matched) continue
@@ -208,7 +218,8 @@ object EpgRepository {
                 matched.add(entry.id)
                 continue
             }
-            val namesMatch = (entry.names + entry.id.replace('.', ' ')).any { EpgExact.key(it) in wantedKeys }
+            val namesMatch = (entry.names.map { EpgExact.key(it) } + EpgExact.key(entry.id.replace('.', ' ')) + EpgExact.idKey(entry.id))
+                .any { it.isNotEmpty() && it in wantedKeys }
             if (namesMatch) matched.add(entry.id)
         }
         return { id -> id in matched }
@@ -259,9 +270,9 @@ object EpgRepository {
         val byKey = HashMap<String, EpgMatch.Entry?>()
         for (entry in catalogue.sortedBy { it.rank }) {
             if (!filled.contains(entry.id)) continue
-            val keys = (entry.names + entry.id.replace('.', ' '))
-                .map { EpgExact.key(it) }
+            val keys = (entry.names.map { EpgExact.key(it) } + EpgExact.key(entry.id.replace('.', ' ')) + EpgExact.idKey(entry.id))
                 .filter { it.isNotEmpty() }
+                .distinct()
             for (key in keys) {
                 val prior = byKey[key]
                 when {
@@ -298,7 +309,7 @@ object EpgRepository {
             if (current != null && !current.epgId.isNullOrBlank() && filled.contains(current.epgId)) continue
             val key = EpgExact.key(channel.name)
             val byName = if (key.isEmpty()) null else byKey[key]
-            val hit = byName ?: EpgExact.callsign(channel.name)?.let(byCallsign::get) ?: continue
+            val hit = byName ?: EpgExact.callsign(channel.name, byCallsign.keys)?.let(byCallsign::get) ?: continue
             out[channel.id] = EpgMatch.Result(
                 channelId = channel.id,
                 channelName = channel.name,
@@ -313,11 +324,7 @@ object EpgRepository {
         return if (changed) out else matches
     }
 
-    private fun hasXtream(prefs: Prefs): Boolean =
-        !Stalker.configured(prefs) &&
-            prefs.xtreamHost.isNotBlank() &&
-            prefs.xtreamUser.isNotBlank() &&
-            prefs.xtreamPass.isNotBlank()
+
 
     /**
      * The guide only covers a limited number of channels, so sports channels
@@ -462,7 +469,7 @@ object EpgRepository {
         val stored = db.sources()
         for (source in sources) {
             coroutineContext.ensureActive()
-            val row = stored[source.url]
+            val row = stored[EpgDatabase.sourceKey(source.url)]
             if (!force && !due(row, signature, now, source.refreshMs)) continue
             val filterFor = { entries: List<EpgMatch.Entry> ->
                 channelFilter(channels, entries) { source.market }
@@ -473,32 +480,75 @@ object EpgRepository {
                     row?.programmes ?: 0, from, until, source.callsignsOnly,
                 )
             }.getOrDefault(false)
-            if (!ok) runCatching { db.markFailed(source.url, source.label, System.currentTimeMillis()) }
+            if (!ok) runCatching { db.markFailed(EpgDatabase.sourceKey(source.url), source.label, System.currentTimeMillis()) }
         }
     }
 
     /** Every channel's match, and the guide ids that carry programmes. */
+    /**
+     * Whether a fresh download replaces the stored guide and stamps freshness.
+     * A complete document replaces any previous copy, except one carrying no
+     * programmes: an empty document never wipes a populated guide, but it does
+     * stamp freshness over an empty one, or the source is re-downloaded on
+     * every refresh cycle. A cut-short download (B2) commits only into an
+     * empty guide — a partial parse that beats `previous` on row count is
+     * still a half guide, and committing it resets freshness so it is not
+     * retried for three hours.
+     */
+    internal fun epgCommit(programmes: Int, complete: Boolean, previous: Int): Boolean =
+        complete && (programmes > 0 || previous == 0) || programmes > 0 && previous == 0
+
     private class Matched(
         val matches: Map<String, EpgMatch.Result>,
         val filled: Set<String>,
     )
+
+    /** Search stored XMLTV channels for the manual relink picker. */
+    suspend fun searchChannels(
+        context: Context,
+        query: String,
+        limit: Int = 40,
+    ): List<EpgDatabase.ChannelOption> = withContext(Dispatchers.IO) {
+        EpgDatabase.get(context).searchChannels(query, limit)
+    }
 
     /** Match every playlist channel against every loaded guide. */
     private fun matchAll(
         db: EpgDatabase,
         urls: List<Source>,
         channels: List<Channel>,
+        overrides: Map<String, String> = emptyMap(),
     ): Matched {
         val marketByLabel = urls.associate { it.label to it.market }
-        val catalogue = db.catalogue(urls.map { it.label to it.url })
-        val first = preciseMatch(channels, catalogue) { marketByLabel[it.source] }
-        // A guide channel with no programmes behind it cannot fill a row: the
-        // panel lists the id and publishes nothing for it. Every guide channel
-        // with programmes is a candidate, whatever market it sits in: a panel
-        // id often names the wrong market (a UK channel filed under an AU id),
-        // and the same channel is listed with its real schedule elsewhere.
+        val catalogue = db.catalogue(urls.map { it.label to EpgDatabase.sourceKey(it.url) })
         val filled = db.filledIds(catalogue.map { it.id })
-        return Matched(preferFilled(channels, first, catalogue, filled), filled)
+        if (overrides.isEmpty()) {
+            val first = preciseMatch(channels, catalogue) { marketByLabel[it.source] }
+            return Matched(preferFilled(channels, first, catalogue, filled), filled)
+        }
+        val byId = catalogue.associateBy { it.id }
+        val manual = LinkedHashMap<String, EpgMatch.Result>()
+        val autoChannels = ArrayList<Channel>(channels.size)
+        for (channel in channels) {
+            val forced = overrides[channel.id]
+            if (forced.isNullOrBlank()) {
+                autoChannels.add(channel)
+            } else {
+                val entry = byId[forced]
+                manual[channel.id] = EpgMatch.Result(
+                    channelId = channel.id,
+                    channelName = channel.name,
+                    epgId = forced,
+                    epgName = entry?.names?.firstOrNull(),
+                    source = entry?.source,
+                    score = 100,
+                    type = "manual",
+                )
+            }
+        }
+        val first = preciseMatch(autoChannels, catalogue) { marketByLabel[it.source] }
+        val auto = preferFilled(autoChannels, first, catalogue, filled)
+        return Matched(auto + manual, filled)
     }
 
     /** The playlist's own guides; free guides are added by market. */
@@ -515,7 +565,7 @@ object EpgRepository {
         // An Xtream account publishes its whole guide at xmltv.php. It uses the
         // same channel ids as the panel, so it beats per-channel short EPG.
         val sources = ArrayList<Source>()
-        if (hasXtream(prefs)) sources.add(Source("xtream", xtreamXmltvUrl(prefs)))
+        if (IptvRepository.isXtream(prefs)) sources.add(Source("xtream", xtreamXmltvUrl(prefs)))
         playlistUrls.forEachIndexed { index, url ->
             sources.add(Source(if (index == 0) "playlist" else "playlist-${index + 1}", url))
         }
@@ -552,14 +602,12 @@ object EpgRepository {
                 factory.isNamespaceAware = false
                 val parser = factory.newPullParser()
                 parser.setInput(input, null)
-                db.replaceSource(url, label, signature, System.currentTimeMillis()) { writer ->
+                db.replaceSource(EpgDatabase.sourceKey(url), label, signature, System.currentTimeMillis()) { writer ->
                     val complete = streamXmltv(parser, writer, filterFor, from, until, callsignsOnly) {
                         job?.isActive != false
                     }
                     if (job?.isActive == false) throw CancellationException("EPG load cancelled")
-                    // An empty answer never replaces a guide that had programmes.
-                    (complete && (writer.programmes > 0 || previous == 0)) ||
-                        writer.programmes > previous
+                    epgCommit(writer.programmes, complete, previous)
                 }
             }
         }
@@ -656,6 +704,8 @@ object EpgRepository {
                             isNew = false
                             previouslyShown = false
                             inRating = false
+                            inStarRating = false
+                            inCredits = false
                         }
                         "title" -> if (programmeChannel != null) {
                             val lang = parser.getAttributeValue(null, "lang").orEmpty()
@@ -951,8 +1001,11 @@ object EpgRepository {
         val programs = ArrayList<Program>(list.length())
         for (i in 0 until list.length()) {
             val item = list.optJSONObject(i) ?: continue
-            val title = decode(item.str("title")).ifBlank { "Programme" }
-            val description = decode(item.str("description"))
+            // get_short_epg marks Base64 payloads with base64=1; title/description
+            // are otherwise plain text, so no content guessing is needed here.
+            val raw64 = item.strOrNull("base64") == "1"
+            val title = if (raw64) decodeStrict(item.str("title")).ifBlank { "Programme" } else item.str("title").ifBlank { "Programme" }
+            val description = if (raw64) decodeStrict(item.str("description")) else item.str("description")
             val start = item.str("start_timestamp").toLongOrNull()?.takeIf { it > 0L }?.times(1000L)
                 ?: parseXtreamTime(item.str("start"), panelZone())
             val stop = item.str("stop_timestamp").toLongOrNull()?.takeIf { it > 0L }?.times(1000L)
@@ -974,10 +1027,7 @@ object EpgRepository {
         }
         val clean = value.replace(Regex("[^0-9]"), "")
         if (clean.length >= 12) {
-            val padded = when {
-                clean.length >= 14 -> clean.substring(0, 14)
-                else -> clean + "00"
-            }
+            val padded = clean.padEnd(14, '0').substring(0, 14)
             // No timezone in panel-local strings: they run on the panel's clock,
             // not this device's.
             val parsed = runCatching {
@@ -991,19 +1041,46 @@ object EpgRepository {
         return 0L
     }
 
-    /**
-     * Xtream sends a title as plain text or as Base64. The decoder ignores
-     * characters it does not know, so any word decodes to something: only a
-     * result that is valid UTF-8 text counts as having been Base64 at all.
-     */
-    private fun decode(raw: String): String {
+    /** Strict Base64 decode for values the panel itself marked `base64=1`. */
+    private fun decodeStrict(raw: String): String {
         if (raw.isBlank()) return ""
         return runCatching {
-            val bytes = Base64.decode(raw, Base64.DEFAULT)
-            java.nio.charset.StandardCharsets.UTF_8.newDecoder()
+            val decoded = String(java.util.Base64.getDecoder().decode(raw.trim()), Charsets.UTF_8)
+            if (decoded.any { it.isISOControl() && it != '\n' && it != '\r' && it != '\t' }) "" else decoded
+        }.getOrDefault("")
+    }
+
+    /**
+     * Content-only guess for a Base64-shaped value. Used where the source does
+     * not mark the encoding, so a false negative just keeps the readable raw
+     * text and a false positive would print Base64 to the viewer.
+     */
+    private val BASE64_TEXT = Regex("^[A-Za-z0-9+/]+={0,2}$")
+
+    /** Words a 4-char Base64 token could otherwise be confused with. */
+    private val PLAIN_4CH = setOf("kids", "star", "news", "film", "sport", "live", "hd", "4k", "sky", "itv", "bbc")
+
+    internal fun decode(raw: String): String {
+        if (raw.isBlank()) return ""
+        val text = raw.trim()
+        if (text.length < 4 || text.length % 4 != 0 || !BASE64_TEXT.matches(text)) return raw
+        // A 4-char all-alnum token is ambiguous (it may be a plain word). It is
+        // trusted as Base64 only when it is NOT a known plain word: "QkJD" -> BBC
+        // decodes, "Kids"/"Star" stay plain. Padding ('=') or '+'/'/' disambiguate.
+        if (text.length == 4 && !text.any { it == '+' || it == '/' || it == '=' } && text.lowercase(Locale.US) in PLAIN_4CH) return raw
+        return runCatching {
+            val bytes = java.util.Base64.getDecoder().decode(text)
+            val decoded = java.nio.charset.StandardCharsets.UTF_8.newDecoder()
                 .onMalformedInput(java.nio.charset.CodingErrorAction.REPORT)
                 .onUnmappableCharacter(java.nio.charset.CodingErrorAction.REPORT)
                 .decode(java.nio.ByteBuffer.wrap(bytes)).toString()
+            // Real EPG titles are human-readable; junk that decodes from a plain
+            // word is not. Unmapped chars outside printable ASCII say plain.
+            if (decoded.isNotEmpty() &&
+                decoded.none { it in "{}[]<>|~^;=%@#_" } &&
+                decoded.none { it.code > 126 } &&
+                decoded.any { it.isLetterOrDigit() }
+            ) decoded else raw
         }.getOrElse { raw }
     }
 

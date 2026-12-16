@@ -68,10 +68,13 @@ object SportLogos {
     /** Reads the bundled file names once. Cheap; safe to call from any screen. */
     fun init(context: Context) {
         if (loaded) return
-        val assets = context.applicationContext.assets
-        leagues = assets.list(LEAGUE_DIR).orEmpty().map { it.removeSuffix(".png") }.toSet()
-        sports = assets.list(SPORT_DIR).orEmpty().map { it.removeSuffix(".png") }.toSet()
-        loaded = true
+        synchronized(this) {
+            if (loaded) return
+            val assets = context.applicationContext.assets
+            leagues = runCatching { assets.list(LEAGUE_DIR) }.getOrNull().orEmpty().map { it.removeSuffix(".png") }.toSet()
+            sports = runCatching { assets.list(SPORT_DIR) }.getOrNull().orEmpty().map { it.removeSuffix(".png") }.toSet()
+            loaded = true
+        }
     }
 
     fun league(key: String?): String? {
@@ -116,6 +119,7 @@ object SportLogos {
 
     private val memory = ConcurrentHashMap<String, String>()
     private val gate = Mutex()
+    private var nextAllowedAtMs = 0L
 
     private sealed interface BadgeLookup {
         data class Found(val url: String) : BadgeLookup
@@ -143,12 +147,14 @@ object SportLogos {
         }
 
         // The free key allows about 30 calls a minute, so lookups queue one at a time.
-        // Save the result BEFORE the rate-limit delay so cancellation never throws away a fetched badge,
-        // and never cache transient network/HTTP errors for a week.
+        // Pace BEFORE the request using nextAllowedAtMs so callers get the badge immediately
+        // after fetching instead of waiting 2.1s, and cancellation never breaks rate limiting.
         gate.withLock {
             memory[key]?.let { return@withLock it.ifBlank { null } }
-            val result = search(clean, allowed)
-            val url = when (result) {
+            val waitMs = nextAllowedAtMs - System.currentTimeMillis()
+            if (waitMs > 0L) delay(waitMs)
+            nextAllowedAtMs = System.currentTimeMillis() + 2_100L
+            when (val result = search(clean, allowed)) {
                 is BadgeLookup.Found -> {
                     memory[key] = result.url
                     prefs.edit().putString(key, "${System.currentTimeMillis()}|${result.url}").apply()
@@ -161,8 +167,6 @@ object SportLogos {
                 }
                 BadgeLookup.Error -> null
             }
-            delay(2_100)
-            url
         }
     }
 
@@ -172,8 +176,8 @@ object SportLogos {
         val text = attempt {
             Net.get(API + URLEncoder.encode(name, "UTF-8"), mapOf("User-Agent" to "AndroidTV/1.0"), timeoutMs = 10_000)
         }.getOrNull() ?: return BadgeLookup.Error
-        val teams = runCatching { JSONObject(text).optJSONArray("teams") }.getOrNull()
-            ?: return BadgeLookup.NotFound
+        val root = runCatching { JSONObject(text) }.getOrNull() ?: return BadgeLookup.Error
+        val teams = root.optJSONArray("teams") ?: return BadgeLookup.NotFound
         var best: String? = null
         for (i in 0 until teams.length()) {
             val team = teams.optJSONObject(i) ?: continue

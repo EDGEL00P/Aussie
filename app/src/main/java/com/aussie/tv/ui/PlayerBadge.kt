@@ -50,7 +50,7 @@ internal data class PlaybackBadgeInfo(
 
 @Suppress("DEPRECATION")
 @OptIn(UnstableApi::class)
-internal fun readPlaybackBadge(player: ExoPlayer): PlaybackBadgeInfo {
+internal fun readPlaybackBadge(player: ExoPlayer, decoderHdr: String? = null): PlaybackBadgeInfo {
     val format = player.videoFormat
     val size = player.videoSize
     val rotated = size.unappliedRotationDegrees % 180 != 0
@@ -59,7 +59,7 @@ internal fun readPlaybackBadge(player: ExoPlayer): PlaybackBadgeInfo {
     val audio = selectedAudioFormat(player.currentTracks) ?: player.audioFormat
     return PlaybackBadgeInfo(
         quality = qualityLabel(width, height),
-        hdr = hdrLabel(format),
+        hdr = hdrLabel(format, decoderHdr),
         audio = audioLabel(audio),
         channels = channelLabel(audio?.channelCount ?: 0),
         language = languageLabel(audio?.language),
@@ -89,10 +89,10 @@ private fun qualityLabel(width: Int, height: Int): String? {
         height
     }
     return when {
-        nominal >= 2000 -> "4K"
-        nominal >= 1400 -> "1440p"
-        nominal >= 1000 -> "1080p"
-        nominal >= 700 -> "720p"
+        width >= 3800 || nominal >= 2000 -> "4K"
+        width >= 2500 || nominal >= 1400 -> "1440p"
+        width >= 1800 || nominal >= 1000 -> "1080p"
+        width >= 1200 || nominal >= 700 -> "720p"
         nominal >= 560 -> "576p"
         nominal >= 460 -> "480p"
         nominal >= 340 -> "360p"
@@ -100,17 +100,16 @@ private fun qualityLabel(width: Int, height: Int): String? {
     }
 }
 
-private val DOLBY_VISION_CODECS = listOf("dvhe", "dvh1", "dav1", "dvav")
+private val DOLBY_VISION_CODECS = listOf("dvhe", "dvh1", "dav1", "dvav", "dva1")
 
 /**
  * Dolby Vision is in the sample entry or codec string. HDR10 and HLG are in
- * the colour metadata. HDR10+ has no distinct transfer function and media3
- * does not expose its dynamic metadata, so it is only named when the format
- * itself carries a "+" hint; a plain PQ stream is called HDR10.
+ * the colour metadata or the decoder's reported output `KEY_COLOR_TRANSFER`
+ * (Shield HEVC streams often omit container `colorInfo`).
  */
 @OptIn(UnstableApi::class)
-private fun hdrLabel(format: Format?): String? {
-    if (format == null) return null
+private fun hdrLabel(format: Format?, decoderHdr: String? = null): String? {
+    if (format == null) return decoderHdr
     val codecs = format.codecs?.lowercase(Locale.US).orEmpty()
     if (format.sampleMimeType == MimeTypes.VIDEO_DOLBY_VISION ||
         DOLBY_VISION_CODECS.any { codecs.startsWith(it) }
@@ -123,13 +122,18 @@ private fun hdrLabel(format: Format?): String? {
     return when (format.colorInfo?.colorTransfer) {
         C.COLOR_TRANSFER_ST2084 -> if (plus) "HDR10+" else "HDR10"
         C.COLOR_TRANSFER_HLG -> "HLG"
-        else -> if (plus) "HDR10+" else null
+        else -> when {
+            plus -> "HDR10+"
+            decoderHdr == "HDR10" -> "HDR10"
+            decoderHdr == "HLG" -> "HLG"
+            else -> null
+        }
     }
 }
 
 @Suppress("DEPRECATION")
 @OptIn(UnstableApi::class)
-private fun audioLabel(format: Format?): String? {
+internal fun audioLabel(format: Format?): String? {
     val mime = format?.sampleMimeType ?: return null
     val hint = listOfNotNull(format.codecs, format.label)
         .joinToString(" ").lowercase(Locale.US)
@@ -161,10 +165,12 @@ private fun audioLabel(format: Format?): String? {
     }
 }
 
-private fun channelLabel(count: Int): String? = when (count) {
+internal fun channelLabel(count: Int): String? = when (count) {
     1 -> "Mono"
     2 -> "Stereo"
+    5 -> "5.0"
     6 -> "5.1"
+    7 -> "6.1"
     8 -> "7.1"
     else -> null
 }
@@ -181,7 +187,7 @@ private val ISO3_TO_2: Map<String, String> by lazy {
     }.toMap()
 }
 
-private fun languageLabel(tag: String?): String? {
+internal fun languageLabel(tag: String?): String? {
     val raw = tag?.trim()?.lowercase(Locale.US)?.substringBefore('-') ?: return null
     if (raw.isBlank() || raw in NON_LANGUAGES) return null
     val code = if (raw.length == 3) ISO3_TO_2[raw] ?: raw else raw
@@ -226,15 +232,15 @@ internal fun PlaybackBadges(
 private fun PlaybackTag(tag: BadgeTag) {
     val shape = RoundedCornerShape(Radii.xs)
     val fg = when (tag.tone) {
-        BadgeTone.Solid -> Color.Black
-        BadgeTone.Accent -> MaterialTheme.colorScheme.primary
-        BadgeTone.Quiet -> PAPER
+        BadgeTone.Solid -> PlayerInk
+        BadgeTone.Accent -> MaterialTheme.colorScheme.accentStrong
+        BadgeTone.Quiet -> PlayerPaper
     }
-    val bg = if (tag.tone == BadgeTone.Solid) PAPER else Color.Black.copy(alpha = 0.44f)
+    val bg = if (tag.tone == BadgeTone.Solid) PlayerPaper else PlayerInk.copy(alpha = 0.44f)
     val line = when (tag.tone) {
         BadgeTone.Solid -> Color.Transparent
-        BadgeTone.Accent -> MaterialTheme.colorScheme.primary.copy(alpha = 0.70f)
-        BadgeTone.Quiet -> Color.White.copy(alpha = 0.28f)
+        BadgeTone.Accent -> MaterialTheme.colorScheme.accentStrong.copy(alpha = 0.70f)
+        BadgeTone.Quiet -> MaterialTheme.colorScheme.outline
     }
     Box(
         Modifier

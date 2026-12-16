@@ -4,13 +4,12 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
 
-enum class SearchKind { APP, CHANNEL, PROGRAMME, LIBRARY, MOVIE, SHOW, PLACE, ACTION }
+enum class SearchKind { APP, CHANNEL, PROGRAMME, MOVIE, SHOW, PLACE, ACTION }
 
 /** What the launcher does when a universal result is chosen. */
 sealed class SearchAction {
     data class LaunchApp(val packageName: String, val activity: String) : SearchAction()
     data class Play(val request: PlayRequest) : SearchAction()
-    data class Library(val key: String) : SearchAction()
     data class OpenTab(val tab: String) : SearchAction()
     data class YouTube(val query: String) : SearchAction()
     data class Streams(val query: String) : SearchAction()
@@ -41,18 +40,21 @@ object UniversalSearch {
         prefs: Prefs,
         apps: List<AppEntry>,
         channels: List<Channel>,
-        library: List<DebridItem>,
         placeName: String,
         raw: String,
         /** Programme titles from the stored guide: (channel, programme), best first. */
         guide: ((String) -> List<Pair<Channel, Program>>)? = null,
+        /** Optional IPTV series catalog so TV shows from the playlist are searchable too. */
+        series: List<SeriesShow> = emptyList(),
     ): List<UniversalHit> = withContext(Dispatchers.IO) {
         val phrase = SearchText.searchPhrase(raw)
         if (phrase.isBlank()) return@withContext emptyList()
         val intents = SearchText.intents(raw)
-        val wantAll = intents.isEmpty()
+        // LIBRARY vertical is disabled, so never let a "cached"/"library" word hide every other vertical.
+        val effectiveIntents = intents - SearchText.Intent.LIBRARY
+        val wantAll = effectiveIntents.isEmpty()
 
-        val appHits = if (wantAll || SearchText.Intent.APPS in intents) {
+        val appHits = if (wantAll || SearchText.Intent.APPS in effectiveIntents) {
             AppsRepository.search(apps, phrase).take(7).map { app ->
                 UniversalHit(
                     id = "app:${app.packageName}",
@@ -67,27 +69,74 @@ object UniversalSearch {
             }
         } else emptyList()
 
-        val channelHits = if (channels.isNotEmpty() && (wantAll || SearchText.Intent.CHANNELS in intents)) {
-            SearchText.rank(phrase, channels) { channel ->
+        // Search live channels when CHANNELS/all, and IPTV movies when MOVIES/CHANNELS/all so
+        // queries like "Scary Movie" never hide IPTV VOD movies. Collapse duplicate quality variants.
+        val wantLive = wantAll || SearchText.Intent.CHANNELS in effectiveIntents
+        val wantVod = wantAll || SearchText.Intent.CHANNELS in effectiveIntents || SearchText.Intent.MOVIES in effectiveIntents
+        val channelHits = if (channels.isNotEmpty() && (wantLive || wantVod)) {
+            val filtered = channels.filter { ch ->
+                if (ch.kind == Channel.Kind.MOVIE) wantVod else wantLive
+            }
+            val ranked = SearchText.rank(phrase, filtered) { channel ->
                 listOf(
-                    SearchText.Field(channel.name, 1.2),
+                    SearchText.Field(SearchText.cleanDisplayTitle(channel.name), 1.2),
                     SearchText.Field(channel.group, 0.5),
                 )
-            }.take(7).map { ranked ->
-                val channel = ranked.value
+            }
+            // Collapse duplicate VOD copies ("4KDV: Dune", "FHD: Dune", "Dune") keeping best quality first.
+            val grouped = LinkedHashMap<String, Pair<Channel, Int>>()
+            for (r in ranked) {
+                val ch = r.value
+                val key = if (ch.kind == Channel.Kind.MOVIE) "vod:${SearchText.titleGroupKey(ch.name)}" else "live:${ch.id}"
+                val prev = grouped[key]
+                if (prev == null) {
+                    grouped[key] = ch to 1
+                } else {
+                    val better = if (SearchText.titleQuality(ch.name).first > SearchText.titleQuality(prev.first.name).first) ch else prev.first
+                    grouped[key] = better to (prev.second + 1)
+                }
+                if (grouped.size >= 14) break
+            }
+            grouped.values.take(7).map { (channel, copies) ->
+                val clean = if (channel.kind == Channel.Kind.MOVIE) SearchText.cleanDisplayTitle(channel.name) else channel.name
+                val qTag = if (channel.kind == Channel.Kind.MOVIE) SearchText.titleQuality(channel.name).second else null
+                val extra = if (copies > 1) " ($copies sources)" else ""
                 UniversalHit(
                     id = "channel:${channel.id}",
-                    kind = SearchKind.CHANNEL,
-                    title = channel.name,
-                    subtitle = "${if (channel.kind == Channel.Kind.MOVIE) "MOVIE" else "LIVE"} - ${channel.group}",
+                    kind = if (channel.kind == Channel.Kind.MOVIE) SearchKind.MOVIE else SearchKind.CHANNEL,
+                    title = clean,
+                    subtitle = "${if (channel.kind == Channel.Kind.MOVIE) "MOVIE" else "LIVE"} - ${channel.group}$extra",
                     action = SearchAction.Play(channel.toPlayRequest()),
-                    badge = "TV",
+                    badge = qTag ?: if (channel.kind == Channel.Kind.MOVIE) "VOD" else "TV",
                 )
             }
         } else emptyList()
 
+        val seriesHits = if (series.isNotEmpty() && wantVod) {
+            val ranked = SearchText.rank(phrase, series) { show ->
+                listOf(
+                    SearchText.Field(SearchText.cleanDisplayTitle(show.name), 1.2),
+                    SearchText.Field(show.group, 0.5),
+                )
+            }
+            val seen = LinkedHashSet<String>()
+            ranked.mapNotNull { r ->
+                val show = r.value
+                val gk = SearchText.titleGroupKey(show.name)
+                if (!seen.add(gk)) return@mapNotNull null
+                UniversalHit(
+                    id = "series:${show.id}",
+                    kind = SearchKind.SHOW,
+                    title = SearchText.cleanDisplayTitle(show.name),
+                    subtitle = "SERIES - ${show.group}",
+                    action = SearchAction.Streams(SearchText.cleanDisplayTitle(show.name)),
+                    badge = SearchText.titleQuality(show.name).second ?: "SERIES",
+                )
+            }.take(5)
+        } else emptyList()
+
         val programmeHits = if (guide != null && phrase.length >= 3 &&
-            (wantAll || SearchText.Intent.CHANNELS in intents)
+            (wantAll || SearchText.Intent.CHANNELS in effectiveIntents)
         ) {
             val now = System.currentTimeMillis()
             attempt { guide(phrase) }.getOrDefault(emptyList()).mapNotNull { (channel, program) ->
@@ -113,25 +162,7 @@ object UniversalSearch {
             }.take(8)
         } else emptyList()
 
-        // Debrid downloads stay out of sight: Debrid only powers playback.
-        val libraryHits = if (false && library.isNotEmpty() && (wantAll || SearchText.Intent.LIBRARY in intents)) {
-            SearchText.rank(phrase, library) { item ->
-                listOf(
-                    SearchText.Field(item.title, 1.2),
-                    SearchText.Field(item.provider, 0.4),
-                )
-            }.take(6).map { ranked ->
-                val item = ranked.value
-                UniversalHit(
-                    id = "library:${item.key}",
-                    kind = SearchKind.LIBRARY,
-                    title = item.title,
-                    subtitle = "${item.provider.uppercase()} - ${item.status.replace('_', ' ').uppercase()}",
-                    action = SearchAction.Library(item.key),
-                    badge = "CLOUD",
-                )
-            }
-        } else emptyList()
+        // No library vertical: Debrid only powers playback, so its downloads stay out of search.
 
         val placeHits = if (placeName.isNotBlank() &&
             SearchText.match(phrase, placeName).score > 0.0 &&
@@ -170,10 +201,10 @@ object UniversalSearch {
             }
         } else emptyList()
 
-        val actionHits = actions(phrase, raw, intents)
+        val actionHits = actions(phrase, raw, effectiveIntents)
 
-        val all = appHits + channelHits + programmeHits + libraryHits + placeHits + metadataHits + actionHits
-        val intentBoost = all.filter { matchesIntent(it, intents) }
+        val all = appHits + channelHits + seriesHits + programmeHits + placeHits + metadataHits + actionHits
+        val intentBoost = all.filter { matchesIntent(it, effectiveIntents) }
         val relevance = SearchText.rank(phrase, all) { hit ->
             listOf(
                 SearchText.Field(hit.title, 1.2),
@@ -185,8 +216,8 @@ object UniversalSearch {
             listOf(
                 appHits to 1.0,
                 channelHits to 1.0,
+                seriesHits to 1.0,
                 programmeHits to 0.95,
-                libraryHits to 1.0,
                 placeHits to 0.9,
                 metadataHits to 1.1,
                 actionHits to 0.9,
@@ -203,7 +234,6 @@ object UniversalSearch {
         return when (hit.kind) {
             SearchKind.APP -> SearchText.Intent.APPS in intents
             SearchKind.CHANNEL, SearchKind.PROGRAMME -> SearchText.Intent.CHANNELS in intents
-            SearchKind.LIBRARY -> SearchText.Intent.LIBRARY in intents
             SearchKind.MOVIE, SearchKind.SHOW -> SearchText.Intent.MOVIES in intents
             SearchKind.PLACE -> SearchText.Intent.WEATHER in intents
             SearchKind.ACTION -> when (val action = hit.action) {
@@ -271,17 +301,17 @@ object UniversalSearch {
             listOf(SearchText.Field(hit.title), SearchText.Field(hit.subtitle, 0.3))
         }.map { it.value }
 
-        // A title query should always be able to reach the stream finder and a
-        // city query the place search, even when no action text matches (e.g. non-Latin text).
+        // A query should always keep the handoff actions reachable (even when text
+        // normalizes to empty or carries no English keywords, M19).
         val forced = LinkedHashSet<UniversalHit>()
         if (SearchText.Intent.STREAMS in intents || intents.isEmpty()) {
             all.firstOrNull { it.id == "action:streams" }?.let { forced.add(it) }
         }
-        if (SearchText.Intent.WEATHER in intents) {
-            all.firstOrNull { it.id == "action:place" }?.let { forced.add(it) }
-        }
-        if (SearchText.Intent.YOUTUBE in intents) {
+        if (SearchText.Intent.YOUTUBE in intents || intents.isEmpty()) {
             all.firstOrNull { it.id == "action:youtube" }?.let { forced.add(it) }
+        }
+        if (SearchText.Intent.WEATHER in intents || intents.isEmpty()) {
+            all.firstOrNull { it.id == "action:place" }?.let { forced.add(it) }
         }
         return (forced + ranked).distinctBy { it.id }.take(8)
     }

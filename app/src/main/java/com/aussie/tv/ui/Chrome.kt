@@ -59,19 +59,18 @@ import kotlin.math.roundToInt
  * the two instead of leaving seven equal labels in one run.
  */
 enum class Tab(
-    val label: String,
     @StringRes val labelRes: Int,
     val index: String,
     val glyph: Glyph,
     val tools: Boolean = false,
 ) {
-    Home("Home", R.string.tab_home, "01", Glyph.Home),
-    Live("Live TV", R.string.tab_live, "02", Glyph.Live),
-    Sports("Sports", R.string.tab_sports, "03", Glyph.Trophy),
-    Cinema("On Demand", R.string.tab_cinema, "04", Glyph.Cinema),
-    Broadcast("YouTube", R.string.tab_broadcast, "05", Glyph.Broadcast),
-    Apps("Apps", R.string.tab_apps, "06", Glyph.Apps, tools = true),
-    Options("Settings", R.string.tab_options, "07", Glyph.Options, tools = true),
+    Home(R.string.tab_home, "01", Glyph.Home),
+    Live(R.string.tab_live, "02", Glyph.Live),
+    Sports(R.string.tab_sports, "03", Glyph.Trophy),
+    Cinema(R.string.tab_cinema, "04", Glyph.Cinema),
+    Broadcast(R.string.tab_broadcast, "05", Glyph.Broadcast),
+    Apps(R.string.tab_apps, "06", Glyph.Apps, tools = true),
+    Options(R.string.tab_options, "07", Glyph.Options, tools = true),
 }
 
 fun shortWeather(code: Int): String = when (code) {
@@ -165,7 +164,7 @@ fun TopNav(
                 val hidden = fit.second
                 DialogFrame(onDismiss = { moreOpen = false }, width = 520.dp) {
                     Column {
-                        Txt(stringResource(R.string.tab_more_title), slab(11.sp, MaterialTheme.colorScheme.primary, 2.4.sp), maxLines = 1)
+                        Txt(stringResource(R.string.tab_more_title), labelCaps(11.sp, MaterialTheme.colorScheme.primary, 2.4.sp), maxLines = 1)
                         Spacer(Modifier.height(10.dp))
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             val rows = (hidden.size + 1) / 2
@@ -195,7 +194,7 @@ fun TopNav(
             Row(verticalAlignment = Alignment.CenterVertically) {
                 WeatherGlyph(weather.code, 13.dp, MaterialTheme.colorScheme.onSurfaceVariant)
                 Spacer(Modifier.width(3.dp))
-                Txt("${weather.temp} C", digits(13.sp, MaterialTheme.colorScheme.onSurface, 0.4.sp), maxLines = 1)
+                Txt("${weather.temp}\u00B0C", digits(13.sp, MaterialTheme.colorScheme.onSurface, 0.4.sp), maxLines = 1)
             }
         }
         Spacer(Modifier.width(4.dp))
@@ -275,20 +274,9 @@ private fun TabTrack(
             w.animateTo(tw, glide)
         }
     }
-    val ruleColor = MaterialTheme.colorScheme.focus.copy(alpha = 0.92f)
-    val glassOn = LocalGlassStyle.current != GlassStyle.Off
+    val ruleColor = MaterialTheme.colorScheme.accentStrong
     Box(
         modifier
-            .then(
-                if (glassOn) {
-                    Modifier.background(
-                        MaterialTheme.colorScheme.background.copy(alpha = 0.34f),
-                        Pill,
-                    )
-                } else {
-                    Modifier
-                },
-            )
             // No clip: the focused pill scales and glows past the track.
             .padding(horizontal = TrackPad)
             .drawBehind {
@@ -364,7 +352,7 @@ private fun NavItem(
         baseBorder = Color.Transparent,
         focusBorder = Color.Transparent,
         background = fill,
-        scaleTo = 1.04f,
+        scaleTo = FocusScale.chip,
         onFocus = { focused = it },
         onClick = onClick,
     ) {
@@ -395,10 +383,10 @@ private fun MorePill(label: String, selected: Boolean, requester: FocusRequester
         focusBorder = Color.Transparent,
         background = when {
             focused -> MaterialTheme.colorScheme.focus
-            selected -> Color.White.copy(alpha = 0.14f)
+            selected -> MaterialTheme.colorScheme.outline
             else -> Color.Transparent
         },
-        scaleTo = 1.04f,
+        scaleTo = FocusScale.chip,
         onFocus = { focused = it },
         onClick = onClick,
     ) {
@@ -431,7 +419,7 @@ private fun MoreTabButton(tab: Tab, label: String, onClick: () -> Unit) {
         baseBorder = MaterialTheme.colorScheme.outlineVariant,
         focusBorder = Color.Transparent,
         background = fill,
-        scaleTo = 1.02f,
+        scaleTo = FocusScale.row,
         onFocus = { focused = it },
         onClick = onClick,
     ) {
@@ -476,7 +464,7 @@ private fun NavIconButton(
         baseBorder = Color.Transparent,
         focusBorder = Color.Transparent,
         background = fill,
-        scaleTo = 1.05f,
+        scaleTo = FocusScale.card,
         onFocus = { focused = it },
         onClick = onClick,
     ) {

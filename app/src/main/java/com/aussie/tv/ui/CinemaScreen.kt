@@ -35,18 +35,24 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.aussie.tv.R
 import com.aussie.tv.data.AppState
 import com.aussie.tv.data.Channel
 import com.aussie.tv.data.DebridFile
 import com.aussie.tv.data.DebridItem
 import com.aussie.tv.data.DebridRepository
+import com.aussie.tv.data.MediaKeys
 import com.aussie.tv.data.MetadataRepository
 import com.aussie.tv.data.OnDemandRepository
 import com.aussie.tv.data.OnDemandStore
 import com.aussie.tv.data.PlayRequest
 import com.aussie.tv.data.PlaybackMeta
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.itemsIndexed
+import com.aussie.tv.data.AppleTrailers
 import com.aussie.tv.data.PlaybackStore
 import com.aussie.tv.data.PlaylistMatch
 import com.aussie.tv.data.Prefs
@@ -57,6 +63,7 @@ import com.aussie.tv.data.TmdbEpisode
 import com.aussie.tv.data.TmdbFull
 import com.aussie.tv.data.attempt
 import com.aussie.tv.data.bytesLabel
+import com.aussie.tv.data.toPlayRequest
 import kotlinx.coroutines.launch
 
 @Composable
@@ -67,7 +74,6 @@ fun CinemaScreen(
     onPlay: (PlayRequest) -> Unit,
     modifier: Modifier = Modifier,
     initialFinderQuery: String? = null,
-    initialLibraryKey: String? = null,
     /** "tm:movie:123" / "tm:tv:456": opens that title's detail, e.g. from Home's continue row. */
     initialTmdbKey: String? = null,
     /** A collection key from Home's categories dropdown: opens its full grid. */
@@ -87,25 +93,54 @@ fun CinemaScreen(
     var finderOpen by remember { mutableStateOf(false) }
     var finderQuery by remember { mutableStateOf("") }
     var finderType by remember { mutableStateOf("movie") }
+    var finderSeason by remember { mutableIntStateOf(1) }
+    var finderEpisode by remember { mutableIntStateOf(1) }
 
+    // The collections toggle and the rows it controls: load when on, clear when off.
+    LaunchedEffect(prefs.collectionsEnabled, prefs.hasMetadata, prefs.hasTrakt, state.debrid.size, state.iptv?.channels?.size) {
+        // A key or library change replaces the old rows; the first load does not need force.
+        state.loadCollections(prefs, force = state.collections.isNotEmpty())
+    }
 
-    // Universal search can deep-link into either the finder or a cloud item.
-    // A key that is not in the list yet stays pending: the cloud library may
-    // still be loading, and a used-up seed would land on the plain grid.
-    LaunchedEffect(initialFinderQuery, initialLibraryKey, state.debrid) {
-        when {
-            !initialFinderQuery.isNullOrBlank() -> {
-                finderQuery = initialFinderQuery
-                finderOpen = true
-                onSeedConsumed()
-            }
-            !initialLibraryKey.isNullOrBlank() -> {
-                val hit = state.debrid.firstOrNull { it.key == initialLibraryKey }
-                if (hit != null) {
-                    detail = hit
-                    onSeedConsumed()
+    // These are captured here because playTrailer runs outside composition.
+    val noTrailerTemplate = stringResource(R.string.od_no_trailer)
+    val trailerTitleTemplate = stringResource(R.string.cinema_title_trailer)
+    val trailerBadge = stringResource(R.string.cinema_badge_trailer)
+
+    fun playTrailer(spec: String) {
+        scope.launch {
+            if (spec.startsWith("apple:")) {
+                val payload = spec.removePrefix("apple:")
+                val title = payload.substringBefore('|')
+                val year = payload.substringAfter('|', "").toIntOrNull()
+                val preview = attempt { AppleTrailers.previewFor(title, year) }.getOrNull()
+                if (preview != null) {
+                    onPlay(
+                        PlayRequest(
+                            title = trailerTitleTemplate.format(title),
+                            subtitle = trailerBadge,
+                            url = preview,
+                            mediaType = "video",
+                            transient = true,
+                        ),
+                    )
+                } else {
+                    message = noTrailerTemplate.format(title)
                 }
+            } else {
+                val error = state.playTubeId(spec, transient = true)
+                if (error != null) message = error
             }
+        }
+    }
+
+
+    // Universal search can deep-link into the finder.
+    LaunchedEffect(initialFinderQuery) {
+        if (!initialFinderQuery.isNullOrBlank()) {
+            finderQuery = initialFinderQuery
+            finderOpen = true
+            onSeedConsumed()
         }
     }
 
@@ -119,7 +154,7 @@ fun CinemaScreen(
     val iptv = state.iptv
     // The channel half of the playlist is already loaded; the movie/series
     // catalogue streams in now, so this screen never holds up Live TV or Home.
-    LaunchedEffect(Unit) { state.loadCatalog(prefs) }
+    LaunchedEffect(prefs.xtreamHost, prefs.xtreamUser, prefs.xtreamPass) { state.loadCatalog(prefs) }
     // English playlist titles only: other markets stay out of On Demand.
     // Built off the main thread: 200k titles is real work and real memory.
     val library by androidx.compose.runtime.produceState<OdLibrary?>(null, iptv) {
@@ -174,6 +209,8 @@ fun CinemaScreen(
     // Cloud releases by key, for the saved titles the On Demand page shows (H14).
     val cloud = remember(state.debrid) { state.debrid.associateBy { it.key } }
 
+    val playlistBadge = stringResource(R.string.cinema_badge_playlist)
+
     /** The playlist's own copy first (instant, no Debrid), else the Debrid pipeline. */
     fun playTmdbMovie(full: TmdbFull) {
         openTmdb = null
@@ -184,7 +221,7 @@ fun CinemaScreen(
             onPlay(
                 local.toMovieRequest().copy(
                     title = full.card.title,
-                    subtitle = "MOVIE - YOUR PLAYLIST",
+                    subtitle = playlistBadge,
                     mediaKey = full.playKey(),
                     imdbId = full.imdbId?.takeIf { it.isNotBlank() },
                     tmdbId = full.card.id.tmdbInt(),
@@ -234,7 +271,7 @@ fun CinemaScreen(
         // libraries on the left, the tools on the right. The old header stacked a
         // count line, a 48 dp switch and a status line before the first row.
         Row(
-            Modifier.fillMaxWidth().heightIn(min = TabBarHeight).padding(horizontal = 8.dp, vertical = 6.dp),
+            Modifier.fillMaxWidth().heightIn(min = TabBarHeight),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             SegmentBar(
@@ -250,15 +287,16 @@ fun CinemaScreen(
             Spacer(Modifier.weight(1f))
             if (state.debridResolving != null) {
                 Txt(
-                    if (state.debridCaching) "Preparing your stream" else "Finding your stream...",
-                    slab(11.sp, MaterialTheme.colorScheme.primary, 1.4.sp),
+                    if (state.debridCaching) stringResource(R.string.cinema_preparing) else stringResource(R.string.cinema_finding_stream),
+                    labelCaps(11.sp, MaterialTheme.colorScheme.primary, 1.4.sp),
                     maxLines = 1,
                 )
                 Spacer(Modifier.width(14.dp))
             }
             GhostButton(
-                "Refresh",
+                stringResource(R.string.action_refresh),
                 {
+                    OnDemandRepository.invalidateCaches()
                     scope.launch {
                         state.loadIptv(prefs, force = true)
                         state.loadCatalog(prefs, force = true)
@@ -290,6 +328,41 @@ fun CinemaScreen(
             playlistShows = showById,
             cloud = cloud,
             onOpenCloud = { detail = it },
+            collections = state.collections,
+            onOpenCollection = { item ->
+                val id = item.tmdbId
+                when {
+                    id != null -> openTmdb = TmdbCard(
+                        id = id,
+                        type = item.mediaType,
+                        title = item.title,
+                        poster = item.posterUrl,
+                        backdrop = item.backdropUrl,
+                        overview = "",
+                        year = "",
+                        rating = 0.0,
+                    )
+                    item.source == "debrid" -> cloud[item.id]?.let { detail = it }
+                    item.source == "iptv" -> state.channel(item.id)?.let { onPlay(it.toPlayRequest()) }
+                    item.source == "trakt" && prefs.hasMetadata -> scope.launch {
+                        // Calendar rows have no TMDB id: find the title by name.
+                        val found = attempt { MetadataRepository.search(prefs, item.title) }
+                            .getOrNull()?.firstOrNull() ?: return@launch
+                        openTmdb = TmdbCard(
+                            id = found.id,
+                            type = found.mediaType,
+                            title = found.title,
+                            poster = found.posterUrl,
+                            backdrop = found.backdropUrl,
+                            overview = found.overview,
+                            year = found.releaseDate.take(4),
+                            rating = found.voteAverage,
+                        )
+                    }
+                }
+            },
+            collectionsError = state.collectionsError,
+            onRetryCollections = { scope.launch { state.loadCollections(prefs, force = true) } },
             modifier = Modifier.fillMaxSize(),
         )
     }
@@ -305,12 +378,15 @@ fun CinemaScreen(
             onPlayEpisode = { full, episode, _ -> playTmdbEpisode(full, episode) },
             onSources = { full ->
                 finderType = if (full.card.type == "tv") "series" else "movie"
-                finderQuery = full.card.title
+                finderQuery = full.imdbId?.takeIf { it.startsWith("tt") } ?: full.card.title
+                val lastEp = store.recent(full.card.key)?.playKey?.let { PlaybackMeta.episodeOf(it) }
+                finderSeason = lastEp?.first ?: full.seasons.firstOrNull() ?: 1
+                finderEpisode = lastEp?.second ?: 1
                 finderOpen = true
                 openTmdb = null
             },
             onPerson = { openPersonId = it },
-            onTrailer = { id -> scope.launch { state.playTubeId(id) } },
+            onTrailer = ::playTrailer,
             onDismiss = { openTmdb = null },
         )
     }
@@ -334,7 +410,7 @@ fun CinemaScreen(
             prefs = prefs,
             store = store,
             playback = playback,
-            canFindStreams = prefs.hasDebrid,
+            canFindStreams = true,
             onPlay = { request ->
                 openMovie = null
                 onPlay(request)
@@ -345,7 +421,7 @@ fun CinemaScreen(
                 finderOpen = true
                 openMovie = null
             },
-            onTrailer = { id -> scope.launch { state.playTubeId(id) } },
+            onTrailer = ::playTrailer,
             onDismiss = { openMovie = null },
         )
     }
@@ -360,77 +436,127 @@ fun CinemaScreen(
                 openShow = null
                 state.play(request, upcoming)
             },
-            onTrailer = { id -> scope.launch { state.playTubeId(id) } },
+            onFindStreams = {
+                finderType = "series"
+                finderQuery = show.name
+                finderSeason = 1
+                finderEpisode = 1
+                finderOpen = true
+                openShow = null
+            },
+            onTrailer = ::playTrailer,
             onDismiss = { openShow = null },
         )
     }
 
     detail?.let { item ->
+        // Read before the effects: these fallbacks are used inside coroutine callbacks,
+        // where stringResource is not reachable.
+        val filesErrorMessage = stringResource(R.string.cinema_files_error)
+        val filePlayErrorMessage = stringResource(R.string.cinema_file_error)
+        var resolveToken by remember(item.key) { mutableIntStateOf(0) }
         LaunchedEffect(item.key) {
             // The previous release's files must never show under this title (M49).
             files = emptyList()
             filesError = null
             filesLoading = true
-            files = inEpisodeOrder(
-                attempt { DebridRepository.files(prefs, item) }
-                    .onFailure { filesError = it.message ?: "Can't load this title's files." }
-                    .getOrDefault(emptyList()),
-            )
-            filesLoading = false
+            try {
+                files = inEpisodeOrder(
+                    attempt { DebridRepository.files(prefs, item) }
+                        .onFailure { filesError = it.message ?: filesErrorMessage }
+                        .getOrDefault(emptyList()),
+                )
+            } finally {
+                filesLoading = false
+            }
         }
         fun close() {
             // Leaving mid-resolve cancels it, so no stream opens over another screen.
+            resolveToken++
             fileJob?.cancel()
             fileJob = null
+            busy = false
+            files = emptyList()
+            filesError = null
             detail = null
         }
-        // A long release with a long title is taller than 540 dp: the frame scrolls.
-        DialogFrame(onDismiss = { close() }, width = 720.dp, scroll = true) {
+        val cloudFavId = "db:${item.key}"
+        val cloudFav = store.version >= 0 && store.isFavourite(cloudFavId)
+        DialogFrame(onDismiss = { close() }, width = 720.dp) {
             Txt(item.title, display(24.sp, MaterialTheme.colorScheme.onSurface, 0.4.sp), maxLines = 3)
             Spacer(Modifier.height(6.dp))
             Txt(
                 "${item.provider.uppercase()} - ${bytesLabel(item.bytes)} - ${item.status.replace('_', ' ').uppercase()}",
-                slab(11.sp, MaterialTheme.colorScheme.secondary, 1.6.sp),
+                labelCaps(11.sp, MaterialTheme.colorScheme.secondary, 1.6.sp),
                 maxLines = 1,
             )
             Spacer(Modifier.height(10.dp))
             when {
-                filesLoading -> Txt("Loading files...", cond(13.sp, MaterialTheme.colorScheme.primary, 2.sp), maxLines = 1)
+                filesLoading -> Txt(stringResource(R.string.cinema_files_loading), cond(13.sp, MaterialTheme.colorScheme.primary, 2.sp), maxLines = 1)
                 filesError != null -> Txt(filesError ?: "", body(24.sp, MaterialTheme.colorScheme.error), maxLines = 3)
-                files.isEmpty() -> Txt("No playable video files were found in this release.", body(24.sp, MaterialTheme.colorScheme.onSurfaceVariant), maxLines = 2)
-                else -> Column(
-                    // The frame scrolls the whole body, so the list keeps its own height.
-                    Modifier.fillMaxWidth(),
+                files.isEmpty() -> Txt(stringResource(R.string.cinema_no_files), body(24.sp, MaterialTheme.colorScheme.onSurfaceVariant), maxLines = 2)
+                else -> LazyColumn(
+                    Modifier.fillMaxWidth().heightIn(max = 320.dp),
                     verticalArrangement = Arrangement.spacedBy(6.dp),
+                    contentPadding = PaddingValues(horizontal = Space.xs, vertical = Space.xxs),
                 ) {
-                    // The frame scrolls, so a long season pack lists every file, not the first 14 (H12).
-                    files.take(200).forEachIndexed { index, file ->
+                    itemsIndexed(files.take(200), key = { idx, f -> "$idx:${f.id}" }) { index, file ->
                         Focusable(
                             modifier = Modifier.fillMaxWidth().height(56.dp),
                             shape = RoundedCornerShape(Radii.sm),
+                            focusBorder = MaterialTheme.colorScheme.focus,
+                            scaleTo = FocusScale.row,
                             onClick = {
                                 // A second click while the first file resolves must not open another stream (H12).
                                 if (!busy) {
                                     busy = true
+                                    val myToken = ++resolveToken
+                                    // The pack's next episode is resolved in the background after play
+                                    // starts: resolving it here delayed the first frame by a whole
+                                    // second debrid round-trip (H12).
+                                    val nextFile = files.getOrNull(index + 1)
                                     fileJob = scope.launch {
+                                        var started: PlayRequest? = null
                                         try {
                                             attempt {
                                                 val raw = DebridRepository.play(prefs, item, file)
-                                                // The title AND the file name identify the episode for
-                                                // metadata, scrobbling and the resume key (C13).
                                                 val hint = "${item.title} ${file.name}"
-                                                attempt { PlaybackMeta.enrich(prefs, raw, hint) }
+                                                val enriched = attempt { PlaybackMeta.enrich(prefs, raw, hint) }
                                                     .getOrDefault(raw.copy(mediaKey = "file:${hint.hashCode()}"))
-                                            }
-                                                .onSuccess { current ->
+                                                if (resolveToken == myToken) {
                                                     fileJob = null
+                                                    files = emptyList()
                                                     detail = null
-                                                    store.touch("db:${item.key}", current.progressKey, file.name.substringAfterLast('/'))
-                                                    state.play(current, emptyList())
+                                                    store.touch(cloudFavId, enriched.progressKey, file.name.substringAfterLast('/'))
+                                                    state.play(enriched)
+                                                    started = enriched
                                                 }
-                                                .onFailure { message = it.message ?: "This file can't play. Choose another." }
+                                                enriched
+                                            }
+                                                .onFailure {
+                                                    if (resolveToken == myToken) {
+                                                        message = it.message ?: filePlayErrorMessage
+                                                    }
+                                                }
+                                            if (started != null && nextFile != null) {
+                                                val nextHint = "${item.title} ${nextFile.name}"
+                                                val ep = PlaybackMeta.episodeOf(nextFile.name)
+                                                val next = attempt { DebridRepository.play(prefs, item, nextFile) }
+                                                    .getOrNull()
+                                                    ?.copy(
+                                                        mediaKey = nextEpisodeKey(started, ep?.first, ep?.second, nextHint),
+                                                        mediaType = started.mediaType,
+                                                        imdbId = started.imdbId,
+                                                        tmdbId = started.tmdbId,
+                                                        season = ep?.first,
+                                                        episode = ep?.second,
+                                                        artUrl = started.artUrl,
+                                                    )
+                                                // Hand it to Up Next only if this play is still the one on screen.
+                                                if (next != null && state.player == started) state.handQueue(listOf(next))
+                                            }
                                         } finally {
-                                            busy = false
+                                            if (resolveToken == myToken) busy = false
                                         }
                                     }
                                 }
@@ -452,10 +578,15 @@ fun CinemaScreen(
             }
             if (busy) {
                 Spacer(Modifier.height(8.dp))
-                Txt("Preparing stream...", cond(11.sp, MaterialTheme.colorScheme.primary, 2.sp), maxLines = 1)
+                Txt(stringResource(R.string.cinema_preparing), cond(11.sp, MaterialTheme.colorScheme.primary, 2.sp), maxLines = 1)
             }
             Spacer(Modifier.height(12.dp))
             Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                GhostButton(
+                    stringResource(if (cloudFav) R.string.cinema_in_my_list else R.string.cinema_add_to_my_list),
+                    { store.toggleFavourite(cloudFavId) },
+                    glyph = if (cloudFav) Glyph.Heart else Glyph.Plus,
+                )
                 BackButton({ close() })
             }
         }
@@ -463,7 +594,7 @@ fun CinemaScreen(
 
     val note = message
     if (note != null) {
-        MessageDialog("Films & Series", note, "Close", { message = null })
+        MessageDialog(stringResource(R.string.tab_cinema), note, stringResource(R.string.action_close), { message = null })
     }
 
     if (finderOpen) {
@@ -473,6 +604,8 @@ fun CinemaScreen(
             onPlay = onPlay,
             initialQuery = finderQuery,
             initialType = finderType,
+            initialSeason = finderSeason,
+            initialEpisode = finderEpisode,
         )
     }
 }
@@ -522,8 +655,8 @@ private class OdLibrary(
     }
 }
 
-/** TMDB ids are Longs and PlayRequest carries an Int: clamp instead of overflowing negative (H18). */
-private fun Long.tmdbInt(): Int = coerceIn(0L, Int.MAX_VALUE.toLong()).toInt()
+/** TMDB ids are positive Longs; negative placeholder Cinemeta ids return null instead of 0 (H18). */
+private fun Long.tmdbInt(): Int? = takeIf { it > 0L }?.coerceAtMost(Int.MAX_VALUE.toLong())?.toInt()
 
 /**
  * A pack plays in episode order. A file with no episode marker keeps its place
@@ -542,14 +675,12 @@ private fun inEpisodeOrder(files: List<DebridFile>): List<DebridFile> {
     return files.sortedWith(compareBy({ rank.getValue(it).first }, { rank.getValue(it).second }))
 }
 
-/** Resume key of the file after this one: its own episode, or its own name when nothing is known (H12). */
+/**
+ * Resume key of the file after this one: its own episode in the app's one key
+ * format, or its own name when no episode number is known (H12, ME2).
+ */
 private fun nextEpisodeKey(current: PlayRequest, season: Int?, number: Int?, hint: String): String {
-    val suffix = ":S${season ?: 0}E${number ?: 0}"
-    val tmdbKey = current.mediaKey?.takeIf { it.startsWith("tmdb:") }?.substringBeforeLast(":S")
-    return when {
-        current.tmdbId != null -> "tmdb:${current.tmdbId}$suffix"
-        tmdbKey != null -> tmdbKey + suffix
-        !current.imdbId.isNullOrBlank() -> "imdb:${current.imdbId}$suffix"
-        else -> "file:${hint.hashCode()}"
-    }
+    if (season == null || number == null) return "file:${hint.hashCode()}"
+    return MediaKeys.forTitle(current.imdbId, current.tmdbId, current.mediaType, season, number)
+        ?: "file:${hint.hashCode()}"
 }

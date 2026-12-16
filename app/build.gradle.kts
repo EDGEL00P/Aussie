@@ -25,7 +25,7 @@ android {
         applicationId = "com.aussie.tv"
         minSdk = 30
         targetSdk = 37
-        versionCode = 79
+        versionCode = 80
         versionName = "2.0.0"
     }
 

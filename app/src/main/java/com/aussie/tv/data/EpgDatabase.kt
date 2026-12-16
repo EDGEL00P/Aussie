@@ -69,6 +69,7 @@ class EpgDatabase private constructor(context: Context) :
         super.onConfigure(db)
         db.enableWriteAheadLogging()
         db.execSQL("PRAGMA synchronous = NORMAL")
+        db.execSQL("PRAGMA busy_timeout = 10000")
     }
 
     // ------------------------------------------------------------ sources
@@ -162,9 +163,9 @@ class EpgDatabase private constructor(context: Context) :
             programmeInsert.bindString(2, channelId)
             programmeInsert.bindLong(3, start)
             programmeInsert.bindLong(4, stop)
-            programmeInsert.bindString(5, title)
-            programmeInsert.bindString(6, description)
-            programmeInsert.bindString(7, subTitle)
+            programmeInsert.bindString(5, title.take(300))
+            programmeInsert.bindString(6, description.take(1000))
+            programmeInsert.bindString(7, subTitle.take(300))
             programmeInsert.bindString(8, categories.joinToString("\u001F"))
             programmeInsert.bindString(9, episode)
             if (icon == null) programmeInsert.bindNull(10) else programmeInsert.bindString(10, icon)
@@ -394,9 +395,10 @@ class EpgDatabase private constructor(context: Context) :
                     if (!seen.add("$id|$start")) continue
                     val categories = cursor.getString(6)
                     val flags = cursor.getInt(11)
+            val desc = cursor.getString(4).orEmpty()
                     collected += id to Program(
-                        title = cursor.getString(3),
-                        description = cursor.getString(4),
+                        title = cursor.getString(3).orEmpty(),
+                        description = if (desc.length > 240) desc.take(240) else desc,
                         start = start,
                         stop = cursor.getLong(2),
                         subTitle = cursor.getString(5),
@@ -459,9 +461,82 @@ class EpgDatabase private constructor(context: Context) :
         return out
     }
 
+    /** One XMLTV channel candidate for the manual EPG relink picker. */
+    data class ChannelOption(
+        val id: String,
+        val name: String,
+        val source: String,
+        val hasProgrammes: Boolean,
+    )
+
+    /** Search stored XMLTV channels by display name or id, preferring channels with programmes. */
+    fun searchChannels(query: String, limit: Int = 40): List<ChannelOption> {
+        val q = query.trim()
+        val sql: String
+        val args: Array<String>
+        if (q.isEmpty()) {
+            sql = """
+                SELECT c.id, c.names, COALESCE(s.label, c.source),
+                       EXISTS(SELECT 1 FROM programmes p WHERE p.channel_id = c.id) AS filled
+                FROM channels c
+                LEFT JOIN sources s ON s.url = c.source
+                ORDER BY filled DESC, c.names ASC
+                LIMIT ?
+            """.trimIndent()
+            args = arrayOf(limit.toString())
+        } else {
+            val escaped = q.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+            val like = "%$escaped%"
+            sql = """
+                SELECT c.id, c.names, COALESCE(s.label, c.source),
+                       EXISTS(SELECT 1 FROM programmes p WHERE p.channel_id = c.id) AS filled
+                FROM channels c
+                LEFT JOIN sources s ON s.url = c.source
+                WHERE c.names COLLATE NOCASE LIKE ? ESCAPE '\' OR c.id COLLATE NOCASE LIKE ? ESCAPE '\'
+                ORDER BY filled DESC, c.names ASC
+                LIMIT ?
+            """.trimIndent()
+            args = arrayOf(like, like, limit.toString())
+        }
+        val out = ArrayList<ChannelOption>(limit)
+        val seen = HashSet<String>(limit)
+        readableDatabase.rawQuery(sql, args).use { c ->
+            while (c.moveToNext()) {
+                val id = c.getString(0)
+                if (!seen.add(id)) continue
+                val rawNames = c.getString(1).orEmpty()
+                val sep = if ('\u001F' in rawNames) '\u001F' else '|'
+                val name = rawNames.split(sep).firstOrNull { it.isNotBlank() } ?: id
+                out.add(
+                    ChannelOption(
+                        id = id,
+                        name = name,
+                        source = c.getString(2).orEmpty(),
+                        hasProgrammes = c.getInt(3) != 0,
+                    ),
+                )
+            }
+        }
+        return out
+    }
+
     companion object {
         /** Longest synopsis kept in memory: the rest stays on disk. */
         private const val MAX_DESCRIPTION = 240
+
+        /**
+         * The identity a source URL is stored under in epg.db (sources.url,
+         * channels.source, programmes.source). The Xtream guide URL carries the
+         * panel credentials in its query string, and a URL that carries a
+         * credential is a secret (decisions.md) that must never sit in the
+         * database as plaintext — rows are keyed by the SHA-256 of the URL.
+         * Switching keys costs one clean guide rebuild: keepOnly drops rows
+         * whose key no longer matches.
+         */
+        fun sourceKey(url: String): String =
+            java.security.MessageDigest.getInstance("SHA-256")
+                .digest(url.toByteArray(Charsets.UTF_8))
+                .joinToString("") { "%02x".format(it) }
 
         @Volatile
         private var instance: EpgDatabase? = null

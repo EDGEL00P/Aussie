@@ -30,6 +30,8 @@ import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.collectLatest
 
 /**
  * Shared 10-foot text field. On a TV the field takes focus like any other tile;
@@ -67,8 +69,10 @@ fun SearchField(
         if (fieldState.text.toString() != query) fieldState.setTextAndPlaceCursorAtEnd(query)
     }
     LaunchedEffect(fieldState) {
-        snapshotFlow { fieldState.text.toString() }.collect { text ->
-            if (text != currentQuery) currentOnChange(text)
+        snapshotFlow { fieldState.text.toString() }.collectLatest { text ->
+            if (text == currentQuery) return@collectLatest
+            if (text.isNotEmpty()) delay(250)
+            currentOnChange(text)
         }
     }
     LaunchedEffect(editing, restoreTrigger) {
@@ -84,9 +88,9 @@ fun SearchField(
             modifier = modifier.height(40.dp).focusRequester(triggerFocus),
             shape = shape,
             baseBorder = MaterialTheme.colorScheme.outlineVariant,
-            focusBorder = MaterialTheme.colorScheme.primary,
+            focusBorder = MaterialTheme.colorScheme.focus,
             background = MaterialTheme.colorScheme.background.copy(alpha = 0.42f),
-            scaleTo = 1.01f,
+            scaleTo = FocusScale.row,
             onClick = { editing = true },
         ) {
             Box(
@@ -105,7 +109,7 @@ fun SearchField(
         Box(
             modifier
                 .height(40.dp)
-                .border(1.dp, MaterialTheme.colorScheme.primary, shape)
+                .border(2.dp, MaterialTheme.colorScheme.focus, shape)
                 .background(MaterialTheme.colorScheme.background.copy(alpha = 0.42f), shape)
                 .padding(horizontal = 12.dp),
             contentAlignment = Alignment.CenterStart,
@@ -126,6 +130,8 @@ fun SearchField(
                 textStyle = body(15.sp, MaterialTheme.colorScheme.onSurface),
                 keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
                 onKeyboardAction = {
+                    val latest = fieldState.text.toString()
+                    if (latest != currentQuery) currentOnChange(latest)
                     keyboard?.hide()
                     editing = false
                     restoreTrigger = true

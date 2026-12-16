@@ -5,6 +5,7 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -32,6 +33,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
@@ -39,6 +41,8 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.stringResource
+import com.aussie.tv.R
 import com.aussie.tv.data.AppState
 import com.aussie.tv.data.Channel
 import com.aussie.tv.data.EpgDatabase
@@ -105,10 +109,16 @@ fun UniversalSearchDialog(
     }
 
     val liveGuideLookup by androidx.compose.runtime.rememberUpdatedState(guideLookup)
+    val listState = androidx.compose.foundation.lazy.rememberLazyListState()
+    var submitTick by remember { androidx.compose.runtime.mutableIntStateOf(0) }
 
-    // Debounced so typing on a TV remote does not fan out on every character.
+    // Remote-friendly typing pause (750 ms) so typing on a TV remote doesn't fan out
+    // between arrow presses; pressing the keyboard Search key runs immediately.
     LaunchedEffect(fieldState) {
-        snapshotFlow { fieldState.text.toString() }.collectLatest { raw ->
+        var lastSubmitted = 0
+        snapshotFlow { fieldState.text.toString() to submitTick }.collectLatest { (raw, tick) ->
+            val immediate = tick != lastSubmitted
+            lastSubmitted = tick
             val phrase = raw.trim()
             if (phrase.length < 2) {
                 results = emptyList()
@@ -120,11 +130,12 @@ fun UniversalSearchDialog(
             loading = true
             error = null
             answer = null
-            delay(280)
+            if (!immediate) delay(750)
             com.aussie.tv.data.attempt {
                 val p = livePrefs
                 val live = state.iptv?.channels.orEmpty()
                 val vod = state.iptv?.movies.orEmpty()
+                val shows = state.iptv?.series.orEmpty()
                 val combined = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
                     if (vod.isEmpty()) live else live + vod
                 }
@@ -132,12 +143,15 @@ fun UniversalSearchDialog(
                     prefs = p,
                     apps = state.apps,
                     channels = combined,
-                    library = state.debrid,
                     placeName = p.placeName,
                     raw = phrase,
                     guide = liveGuideLookup,
+                    series = shows,
                 )
-            }.onSuccess { results = it }
+            }.onSuccess {
+                results = it
+                com.aussie.tv.data.attempt { listState.scrollToItem(0) }
+            }
                 .onFailure { error = it.message ?: "Search is unavailable. Try again." }
             loading = false
             // A second opinion in a few words, from the viewer's language model.
@@ -157,7 +171,7 @@ fun UniversalSearchDialog(
             // The count shares the title line: on its own line it cost the
             // height of a whole result above the keyboard.
             if (results.isNotEmpty()) {
-                Txt("${results.size} RESULTS", slab(10.sp, MaterialTheme.colorScheme.onSurfaceVariant, 1.5.sp), maxLines = 1)
+                Txt("${results.size} RESULTS", labelCaps(10.sp, MaterialTheme.colorScheme.onSurfaceVariant, 1.5.sp), maxLines = 1)
                 Spacer(Modifier.width(12.dp))
             }
             // Always drawn, never conditional: a button that vanishes under the
@@ -165,11 +179,16 @@ fun UniversalSearchDialog(
             GhostButton("Clear", { fieldState.setTextAndPlaceCursorAtEnd("") }, glyph = Glyph.Close)
         }
         Spacer(Modifier.height(8.dp))
+        var fieldFocused by remember { mutableStateOf(false) }
         Box(
             Modifier
                 .fillMaxWidth()
-                .border(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.5f), RoundedCornerShape(Radii.sm))
-                .background(MaterialTheme.colorScheme.background.copy(alpha = 0.4f))
+                .border(
+                    if (fieldFocused) 2.dp else 1.dp,
+                    if (fieldFocused) MaterialTheme.colorScheme.focus else MaterialTheme.colorScheme.outline,
+                    RoundedCornerShape(Radii.sm),
+                )
+                .background(MaterialTheme.colorScheme.background.copy(alpha = 0.4f), RoundedCornerShape(Radii.sm))
                 .padding(horizontal = 16.dp, vertical = 6.dp),
         ) {
             if (fieldState.text.isEmpty()) {
@@ -180,18 +199,21 @@ fun UniversalSearchDialog(
                 modifier = Modifier
                     .fillMaxWidth()
                     .focusRequester(focus)
+                    .onFocusChanged { fieldFocused = it.isFocused }
                     .leaveFieldOnDown(downFocus),
                 textStyle = body(16.sp, MaterialTheme.colorScheme.onSurface),
                 lineLimits = TextFieldLineLimits.SingleLine,
                 cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
                 keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
-                // Results update as the viewer types, so the search key only closes the IME.
-                onKeyboardAction = { keyboard?.hide() },
+                onKeyboardAction = {
+                    submitTick++
+                    keyboard?.hide()
+                },
             )
         }
         Spacer(Modifier.height(8.dp))
         answer?.let { text ->
-            Txt("AI ANSWER", slab(11.sp, MaterialTheme.colorScheme.primary, 2.sp), maxLines = 1)
+            Txt(stringResource(R.string.search_ai_answer), labelCaps(11.sp, MaterialTheme.colorScheme.primary, 2.sp), maxLines = 1)
             Spacer(Modifier.height(4.dp))
             Txt(text, body(16.sp, MaterialTheme.colorScheme.onSurface), maxLines = 4)
             Spacer(Modifier.height(10.dp))
@@ -210,9 +232,11 @@ fun UniversalSearchDialog(
                 maxLines = 2,
             )
             else -> androidx.compose.foundation.lazy.LazyColumn(
-                Modifier
+                state = listState,
+                modifier = Modifier
                     .weight(1f, fill = false)
                     .heightIn(max = 280.dp),
+                contentPadding = PaddingValues(horizontal = Space.xs, vertical = Space.xxs),
                 verticalArrangement = Arrangement.spacedBy(2.dp),
             ) {
                 items(results.size, key = { idx -> "${idx}:${results[idx].kind}:${results[idx].title}" }) { index ->
@@ -223,6 +247,9 @@ fun UniversalSearchDialog(
                             .height(44.dp)
                             // DOWN from the field lands on the best match and closes the IME.
                             .then(if (index == 0) Modifier.focusRequester(downFocus) else Modifier),
+                        shape = RoundedCornerShape(Radii.sm),
+                        focusBorder = MaterialTheme.colorScheme.focus,
+                        scaleTo = FocusScale.row,
                         onFocus = { if (it) keyboard?.hide() },
                         onClick = { keyboard?.hide(); onAction(hit.action) },
                     ) {
@@ -234,10 +261,10 @@ fun UniversalSearchDialog(
                             Spacer(Modifier.width(12.dp))
                             Column(Modifier.weight(1f)) {
                                 Txt(hit.title, cond(14.sp, MaterialTheme.colorScheme.onSurface, 0.6.sp), maxLines = 1)
-                                Txt(hit.subtitle, slab(10.sp, MaterialTheme.colorScheme.onSurfaceVariant, 1.sp), maxLines = 1)
+                                Txt(hit.subtitle, labelCaps(10.sp, MaterialTheme.colorScheme.onSurfaceVariant, 1.sp), maxLines = 1)
                             }
                             hit.badge?.let { badge ->
-                                Txt(badge, slab(10.sp, MaterialTheme.colorScheme.secondary, 1.4.sp), maxLines = 1)
+                                Txt(badge, labelCaps(10.sp, MaterialTheme.colorScheme.secondary, 1.4.sp), maxLines = 1)
                             }
                         }
                     }
@@ -251,7 +278,7 @@ private fun glyphFor(kind: SearchKind): Glyph = when (kind) {
     SearchKind.APP -> Glyph.Apps
     SearchKind.CHANNEL -> Glyph.Live
     SearchKind.PROGRAMME -> Glyph.Timer
-    SearchKind.LIBRARY, SearchKind.MOVIE -> Glyph.Cinema
+    SearchKind.MOVIE -> Glyph.Cinema
     SearchKind.SHOW -> Glyph.Trophy
     SearchKind.PLACE -> Glyph.Weather
     SearchKind.ACTION -> Glyph.Search

@@ -35,6 +35,12 @@ object Stalker {
         "MAG349", "MAG351", "MAG420", "MAG424", "MAG520", "MAG524",
     )
 
+    // Limits for initial VOD/series crawl so Live TV loads promptly on huge portals.
+    private const val MAX_CATALOG_CATEGORIES = 24
+    private const val MAX_ITEMS_PER_CATEGORY = 150
+    private const val MAX_FILMS = 1500
+    private const val MAX_SERIES = 1000
+
     /** A MAG box's own browser string; many portals refuse anything else. */
     private const val BOX_UA =
         "Mozilla/5.0 (QtEmbedded; U; Linux; C) AppleWebKit/533.3 (KHTML, like Gecko) " +
@@ -107,16 +113,19 @@ object Stalker {
     private fun api(endpoint: String, type: String, action: String, extra: String = ""): String =
         "$endpoint?type=$type&action=$action$extra&JsHttpRequest=1-xml"
 
+    private fun cleanHeaderValue(raw: String): String =
+        raw.replace("\r", "").replace("\n", "").filter { it == '\t' || it in '\u0020'..'\u007E' }.trim()
+
     private fun headers(prefs: Prefs, token: String?): Map<String, String> {
         val mac = mac(prefs.stalkerMac).orEmpty()
         val out = linkedMapOf(
             "User-Agent" to BOX_UA,
-            "X-User-Agent" to "Model: ${model(prefs.stalkerModel)}; Link: WiFi",
+            "X-User-Agent" to cleanHeaderValue("Model: ${model(prefs.stalkerModel)}; Link: WiFi"),
             "Accept" to "*/*",
-            "Referer" to portal(prefs.stalkerUrl),
-            "Cookie" to "mac=$mac; stb_lang=en; timezone=${java.util.TimeZone.getDefault().id}",
+            "Referer" to cleanHeaderValue(portal(prefs.stalkerUrl)),
+            "Cookie" to cleanHeaderValue("mac=$mac; stb_lang=en; timezone=${java.util.TimeZone.getDefault().id}"),
         )
-        if (token != null) out["Authorization"] = "Bearer $token"
+        if (!token.isNullOrBlank()) out["Authorization"] = "Bearer ${cleanHeaderValue(token)}"
         return out
     }
 
@@ -161,6 +170,12 @@ object Stalker {
             Net.get(url, headers(prefs, token), timeoutMs = 25_000)
         } catch (cancel: kotlinx.coroutines.CancellationException) {
             throw cancel
+        } catch (error: HttpStatusException) {
+            // A portal that rejects an expired token with 401/403 needs a fresh sign-in.
+            return AskResult(
+                error = error.message.orEmpty().take(60).ifBlank { "HTTP ${error.code}" },
+                authFailed = error.code == 401 || error.code == 403,
+            )
         } catch (error: Exception) {
             return AskResult(error = error.message.orEmpty().take(60).ifBlank { "no connection" })
         }
@@ -283,35 +298,35 @@ object Stalker {
 
         val genres = categoryMap(call(prefs, "itv", "get_genres"))
         val live = ArrayList<Channel>(1024)
+        val seenLive = HashSet<String>(1024)
         val all = call(prefs, "itv", "get_all_channels")
         val rows = (all as? JSONObject)?.optJSONArray("data") ?: (all as? JSONArray)
         if (rows != null && rows.length() > 0) {
             for (i in 0 until rows.length()) {
                 val o = rows.optJSONObject(i) ?: continue
-                channel(prefs, o, genres)?.let(live::add)
+                channel(prefs, o, genres)?.takeIf { seenLive.add(it.id) }?.let(live::add)
             }
         } else {
             // Older portals have no single list: walk the ordered one instead.
             for (o in list(prefs, "itv", "&genre=*&force_ch_link_check=&fav=0&sortby=number")) {
-                channel(prefs, o, genres)?.let(live::add)
+                channel(prefs, o, genres)?.takeIf { seenLive.add(it.id) }?.let(live::add)
             }
         }
 
         val films = ArrayList<Channel>(512)
         val seenFilms = HashSet<String>(512)
-        // Bound VOD/Series initial crawl so Live TV loads promptly even on huge portals.
-        for ((id, name) in categoryMap(call(prefs, "vod", "get_categories"), dropAll = true).entries.take(24)) {
-            if (films.size >= 1500) break
-            for (o in list(prefs, "vod", "&category=${enc(id)}&sortby=added", cap = 150)) {
+        for ((id, name) in categoryMap(call(prefs, "vod", "get_categories"), dropAll = true).entries.take(MAX_CATALOG_CATEGORIES)) {
+            if (films.size >= MAX_FILMS) break
+            for (o in list(prefs, "vod", "&category=${enc(id)}&sortby=added", cap = MAX_ITEMS_PER_CATEGORY)) {
                 film(prefs, o, name)?.takeIf { seenFilms.add(it.id) }?.let(films::add)
             }
         }
 
         val shows = ArrayList<SeriesShow>(256)
         val seenShows = HashSet<String>(256)
-        for ((id, name) in categoryMap(call(prefs, "series", "get_categories"), dropAll = true).entries.take(24)) {
-            if (shows.size >= 1000) break
-            for (o in list(prefs, "series", "&category=${enc(id)}&sortby=added", cap = 150)) {
+        for ((id, name) in categoryMap(call(prefs, "series", "get_categories"), dropAll = true).entries.take(MAX_CATALOG_CATEGORIES)) {
+            if (shows.size >= MAX_SERIES) break
+            for (o in list(prefs, "series", "&category=${enc(id)}&sortby=added", cap = MAX_ITEMS_PER_CATEGORY)) {
                 show(prefs, o, id, name)?.takeIf { seenShows.add(it.id) }?.let(shows::add)
             }
         }

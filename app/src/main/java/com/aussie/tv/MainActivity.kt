@@ -3,7 +3,6 @@ package com.aussie.tv
 import android.content.Intent
 import android.os.Bundle
 import android.view.KeyEvent
-import android.view.WindowManager
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
@@ -20,7 +19,11 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        com.aussie.tv.data.CrashNote.install(applicationContext)
+        AppSignals.attachActivity(this)
+        // Clean up leftover APKs from previous self-updates. A plain Thread is deliberate:
+        // the cleanup must outlive a finishing Activity, which would cancel a coroutine.
+        Thread { runCatching { com.aussie.tv.data.AppUpdate.cleanupCache(applicationContext) } }.start()
         // Compose delivers key events only to a focused subtree. The root's safety
         // net for a lost focus ring therefore runs here, before the view hierarchy,
         // through the window's callback, which is the public way in (V1).
@@ -38,6 +41,13 @@ class MainActivity : ComponentActivity() {
             AppRoot(store)
         }
         claimHome()
+    }
+
+    @Deprecated("Forward external player intent results")
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        @Suppress("DEPRECATION")
+        super.onActivityResult(requestCode, resultCode, data)
+        com.aussie.tv.data.ExternalPlayerBridge.onActivityResult(requestCode, resultCode, data)
     }
 
     /** Ask Android once per version, and only when AUSSIE is not already home. */
@@ -85,7 +95,12 @@ class MainActivity : ComponentActivity() {
     }
 
     override fun onDestroy() {
-        if (isFinishing) RemoteHub.stop()
+        com.aussie.tv.data.ExternalPlayerBridge.clearPending()
+        if (isFinishing) {
+            // A plain Thread is deliberate: the stop must outlive this Activity, and a
+            // lifecycle-scoped coroutine would be cancelled mid-stop by onDestroy.
+            Thread { runCatching { RemoteHub.stop() } }.start()
+        }
         super.onDestroy()
     }
 }

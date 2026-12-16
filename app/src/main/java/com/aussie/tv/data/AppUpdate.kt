@@ -27,6 +27,7 @@ data class UpdateInfo(
     /** Lower-case SHA-256 of the APK; empty when the file gives none. */
     val sha256: String,
     val notes: String,
+    val expectedBytes: Long = 0L,
 )
 
 /**
@@ -54,10 +55,54 @@ object AppUpdate {
     var busy by mutableStateOf(false)
         private set
 
-    /** Reads the update file. Null means this copy is already the newest. */
+    const val DEFAULT_UPDATE_URL = "https://api.github.com/repos/EDGEL00P/Aussie/releases/latest"
+    private const val MIN_FREE_FALLBACK_BYTES = 180L * 1024L * 1024L
+
+    /** Deletes leftover APKs from previous installs so cache doesn't bloat on TV boxes. */
+    fun cleanupCache(context: Context) {
+        val dir = File(context.cacheDir, "updates")
+        if (dir.isDirectory) dir.listFiles()?.forEach { runCatching { it.delete() } }
+    }
+
+    /** Reads the update file (custom JSON or GitHub Releases API). Null means this copy is already the newest. */
     suspend fun check(address: String): UpdateInfo? = withContext(Dispatchers.IO) {
-        val text = Net.get(address, timeoutMs = 20_000)
+        val target = address.trim().ifBlank { DEFAULT_UPDATE_URL }
+        val headers = mapOf(
+            "Cache-Control" to "no-cache",
+            "Accept" to "application/vnd.github+json, application/json",
+        )
+        val text = Net.get(target, headers = headers, timeoutMs = 20_000)
         val json = JSONObject(text)
+        // Support GitHub Releases API JSON when pointing at api.github.com/repos/.../releases/latest.
+        if (json.has("tag_name") && json.has("assets")) {
+            val tag = json.str("tag_name").trim().removePrefix("v").removePrefix("V")
+            val assets = json.optJSONArray("assets")
+            var apkUrl = ""
+            var expectedBytes = 0L
+            if (assets != null) {
+                for (i in 0 until assets.length()) {
+                    val asset = assets.optJSONObject(i) ?: continue
+                    val name = asset.str("name")
+                    val dl = asset.str("browser_download_url")
+                    if (name.endsWith(".apk", ignoreCase = true) && dl.startsWith("http", ignoreCase = true)) {
+                        apkUrl = dl
+                        expectedBytes = asset.optLong("size", 0L)
+                        break
+                    }
+                }
+            }
+            if (apkUrl.isEmpty()) return@withContext null
+            val cleanTag = tag.trim().removePrefix("v").removePrefix("V")
+            val newerCode = parseNewerGithubCode(cleanTag) ?: return@withContext null
+            return@withContext UpdateInfo(
+                code = newerCode,
+                name = tag.ifBlank { newerCode.toString() },
+                apk = apkUrl,
+                sha256 = "",
+                notes = json.str("body").trim(),
+                expectedBytes = expectedBytes,
+            )
+        }
         val code = json.optInt("versionCode", 0)
         if (code <= BuildConfig.VERSION_CODE) return@withContext null
         val apk = json.str("apk").trim()
@@ -66,7 +111,7 @@ object AppUpdate {
         val url = if (apk.startsWith("http://", ignoreCase = true) || apk.startsWith("https://", ignoreCase = true)) {
             apk
         } else {
-            URL(URL(address), apk).toString()
+            URL(URL(target), apk).toString()
         }
         UpdateInfo(
             code = code,
@@ -74,47 +119,73 @@ object AppUpdate {
             apk = url,
             sha256 = json.str("sha256").trim().lowercase(),
             notes = json.str("notes").trim(),
+            expectedBytes = json.optLong("size", 0L),
         )
+    }
+
+    private fun parseNewerGithubCode(cleanTag: String): Int? {
+        if (cleanTag.isBlank()) return null
+        val dotMatch = Regex("""(\d+(?:\.\d+)+)""").find(cleanTag)
+        if (dotMatch != null) {
+            val remoteParts = dotMatch.groupValues[1].split('.').mapNotNull { it.toIntOrNull() }
+            val localParts = BuildConfig.VERSION_NAME.trim().removePrefix("v").removePrefix("V")
+                .substringBefore('-').split('.').mapNotNull { it.toIntOrNull() }
+            val maxLen = maxOf(remoteParts.size, localParts.size)
+            for (i in 0 until maxLen) {
+                val r = remoteParts.getOrElse(i) { 0 }
+                val l = localParts.getOrElse(i) { 0 }
+                if (r != l) return if (r > l) BuildConfig.VERSION_CODE + 1 else null
+            }
+            return null
+        }
+        val num = Regex("""\b(\d+)\b""").findAll(cleanTag).lastOrNull()?.groupValues?.get(1)?.toIntOrNull()
+            ?: return null
+        return if (num > BuildConfig.VERSION_CODE) num else null
     }
 
     /** Runs a check and keeps [available] and [message] in step with it. */
     suspend fun refresh(address: String) {
-        if (address.isBlank()) {
-            message = "Set the address of the update file first."
-            return
-        }
+        if (busy) return
+        val target = address.trim().ifBlank { DEFAULT_UPDATE_URL }
         busy = true
         message = "Checking..."
         try {
-            val found = check(address)
+            val found = check(target)
             available = found
             message = if (found == null) {
-                "AUSSIE ${BuildConfig.VERSION_NAME} is the newest at this address."
+                "AUSSIE ${BuildConfig.VERSION_NAME} is up to date."
             } else {
                 "Version ${found.name} is ready."
             }
         } catch (cancel: kotlinx.coroutines.CancellationException) {
+            if (message == "Checking...") message = null
             throw cancel
         } catch (error: Exception) {
             available = null
-            message = "Can't read the update file. ${error.message.orEmpty()}".trim()
+            message = "Can't read the update feed. ${error.message.orEmpty()}".trim()
         } finally {
             busy = false
         }
     }
 
     /**
-     * Fetches the APK into the cache folder and returns it. When the file gives
-     * a hash, a download that does not match it is deleted and nothing is
-     * returned.
+     * Fetches the APK into the cache folder after checking available storage (3x APK size).
      */
     suspend fun download(context: Context, info: UpdateInfo): File = withContext(Dispatchers.IO) {
         val dir = File(context.cacheDir, "updates").apply { mkdirs() }
-        // One download at a time: an older attempt is not worth keeping.
+        // One download at a time: clear older copies first so free space is accurate.
         dir.listFiles()?.forEach { it.delete() }
+        val stat = android.os.StatFs(dir.path)
+        val availBytes = stat.availableBytes
+        val needBytes = if (info.expectedBytes > 0L) info.expectedBytes * 3L else MIN_FREE_FALLBACK_BYTES
+        if (availBytes < needBytes) {
+            val needMb = ((needBytes - availBytes) / (1024L * 1024L)).coerceAtLeast(1L)
+            throw IllegalStateException("Not enough free storage on this device. Free at least $needMb MB and try again.")
+        }
         val tmp = File(dir, "aussie-${info.code}.apk.part")
         val target = File(dir, "aussie-${info.code}.apk")
         val digest = MessageDigest.getInstance("SHA-256")
+        var totalRead = 0L
         try {
             Net.openStream(info.apk, timeoutMs = 120_000) { input ->
                 tmp.outputStream().use { sink ->
@@ -122,10 +193,15 @@ object AppUpdate {
                     while (true) {
                         val read = input.read(buffer)
                         if (read <= 0) break
+                        totalRead += read
                         digest.update(buffer, 0, read)
                         sink.write(buffer, 0, read)
                     }
                 }
+            }
+            if (info.expectedBytes > 0L && totalRead != info.expectedBytes) {
+                tmp.delete()
+                throw IllegalStateException("Download ended early ($totalRead of ${info.expectedBytes} bytes).")
             }
             val hash = digest.digest().joinToString("") { "%02x".format(it) }
             if (info.sha256.isNotEmpty() && hash != info.sha256) {
@@ -200,12 +276,16 @@ object AppUpdate {
     /** Opens the installer on a file that passed [problem]. */
     fun install(context: Context, file: File) {
         val uri = FileProvider.getUriForFile(context, "${context.packageName}.updates", file)
-        // The stamp lets the new copy know this install came from AUSSIE, so
-        // BootReceiver can put Home back over the installer's last screen.
-        SelfUpdate.markAsked(context)
+        val targetCode = available?.code ?: (BuildConfig.VERSION_CODE + 1)
         val intent = Intent(Intent.ACTION_VIEW)
             .setDataAndType(uri, "application/vnd.android.package-archive")
             .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
-        context.startActivity(intent)
+        SelfUpdate.markAsked(context, targetCode = targetCode, fromCode = BuildConfig.VERSION_CODE)
+        try {
+            context.startActivity(intent)
+        } catch (t: Throwable) {
+            SelfUpdate.clear(context)
+            throw t
+        }
     }
 }

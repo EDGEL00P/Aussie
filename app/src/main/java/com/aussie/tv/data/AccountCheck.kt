@@ -17,6 +17,10 @@ import java.util.Locale
 data class Health(val state: State, val summary: String) {
     enum class State { Ok, Warn, Bad, Off, Checking }
 
+    /** True when [Warn] came from an offline/server error rather than a valid-but-limited account. */
+    val isTransientFailure: Boolean
+        get() = state == State.Warn && (summary.startsWith("No response") || summary.startsWith("Server error"))
+
     companion object {
         val NotSet = Health(State.Off, "Not configured")
         val Checking = Health(State.Checking, "Checking...")
@@ -87,7 +91,7 @@ object AccountCheck {
         val status = info.str("status").ifBlank { "Unknown" }
         val parts = ArrayList<String>()
         parts += status
-        val expSec = info.str("exp_date").toLongOrNull()
+        val expSec = info.str("exp_date").toLongOrNull()?.takeIf { it > 0L }
         val max = info.str("max_connections").toIntOrNull()
         val active = info.str("active_cons").toIntOrNull() ?: 0
         if (max != null && max > 0) parts += "$active of $max streams in use"
@@ -136,6 +140,7 @@ object AccountCheck {
         t.message.orEmpty().let { it.startsWith("HTTP 401") || it.startsWith("HTTP 403") }
 
     internal fun failure(t: Throwable, rejected: String = "Invalid key"): Health {
+        if (t is TraktExpiredException || t is SimklExpiredException) return Health.bad(rejected)
         val message = t.message.orEmpty()
         return when {
             message.startsWith("HTTP 401") || message.startsWith("HTTP 403") -> Health.bad(rejected)
@@ -240,14 +245,15 @@ object AccountCheck {
         }
 
     /** Premiumize answers an invalid key with HTTP 200, so its envelope is read by hand. */
-    internal fun parsePremiumize(text: String, now: Long): Health {
+    internal fun parsePremiumize(text: String, now: Long, zone: ZoneId = ZoneId.systemDefault()): Health {
         val root = runCatching { JSONObject(text) }.getOrNull()
-            ?: return failure(IllegalStateException("No answer"), "Invalid key")
-        if (root.str("status") != "success") return failure(IllegalStateException("Invalid key"), "Invalid key")
+            ?: return Health.bad("Unexpected response from Premiumize")
+        if (root.str("status") != "success") {
+            return Health.bad(root.str("message").ifBlank { "Invalid key" })
+        }
         val until = root.optLong("premium_until", 0L) * 1000L
-        if (until <= 0L) return Health(Health.State.Warn, "Free account")
-        if (until <= now) return Health(Health.State.Warn, "Premium ended")
-        return Health.ok("Premium, ${(until - now) / 86_400_000L}d left")
+        if (until <= 0L) return Health.warn("Free account")
+        return withExpiry("Premium", Instant.ofEpochMilli(until), now, zone)
     }
 
     suspend fun traktClient(clientId: String): Health =
@@ -279,19 +285,21 @@ object AccountCheck {
     }
 
     suspend fun tmdb(key: String): Health {
-        if (key.isBlank()) return Health.NotSet
-        // A v4 read token pasted into the key field still works: it is sent as a token.
-        if (key.length > 60) return tmdbToken(key)
+        val clean = key.trim()
+        if (clean.isBlank()) return Health.NotSet
+        // A v4 read token pasted into the key field still works: it is sent as a token (matches MetadataRepository > 40).
+        if (clean.length > 40) return tmdbToken(clean)
         return probe {
-            Net.get("https://api.themoviedb.org/3/configuration?api_key=${enc(key)}", timeoutMs = TIMEOUT)
+            Net.get("https://api.themoviedb.org/3/configuration?api_key=${enc(clean)}", timeoutMs = TIMEOUT)
             Health.ok("Key verified")
         }
     }
 
     suspend fun tmdbToken(token: String): Health {
-        if (token.isBlank()) return Health.NotSet
+        val clean = token.trim()
+        if (clean.isBlank()) return Health.NotSet
         return probe(rejected = "Token rejected") {
-            Net.get("https://api.themoviedb.org/3/configuration", bearer(token), TIMEOUT)
+            Net.get("https://api.themoviedb.org/3/configuration", bearer(clean), TIMEOUT)
             Health.ok("Read token verified")
         }
     }

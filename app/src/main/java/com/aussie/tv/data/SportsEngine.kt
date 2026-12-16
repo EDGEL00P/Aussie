@@ -191,8 +191,23 @@ object SportsEngine {
     private val BROADCASTERS = listOf(
         "espn", "eurosport", "dazn", "kayo", "bein", "optus sport", "sky sport",
         "fox sport", "supersport", "sportsnet", "tsn", "foxtel", "league pass",
-        "matchday", "stadium", "ppv", "fight pass", "redzone",
+        "matchday", "stadium", "ppv", "fight pass", "redzone", "tnt sport",
     )
+
+    /**
+     * A broadcaster name, matched word by word, so "bein" does not match
+     * "Being". One trailing "s" is allowed: "sky sport" names "Sky Sports".
+     */
+    private fun namesBroadcaster(words: List<String>): Boolean = BROADCASTERS.any { name ->
+        val parts = name.split(' ')
+        if (parts.size > words.size) return@any false
+        (0..words.size - parts.size).any { start ->
+            parts.withIndex().all { (i, part) ->
+                val word = words[start + i]
+                word == part || word == part + "s"
+            }
+        }
+    }
 
     /**
      * A league, cup or tournament in the hub directory. The directory is
@@ -279,6 +294,8 @@ object SportsEngine {
             "k league", "k league 1"),
         league("csl", "Chinese Super League", "CSL", "football", "China",
             "chinese super league", "csl"),
+        league("isl", "Indian Super League", "ISL", "football", "India",
+            "indian super league", "isl"),
         league("fifa-world-cup", "FIFA World Cup", "WORLD CUP", "football", "World",
             "fifa world cup", "world cup qualifier"),
         league("euro", "UEFA Euro", "EURO", "football", "Europe",
@@ -568,6 +585,15 @@ object SportsEngine {
      * league" and "super rugby pacific" beats "super rugby". Indexed by token
      * so matching is O(words) instead of scanning all 300+ aliases.
      */
+    /** Infer a league directly from a channel or programme title (e.g. "NFL RedZone", "NBA TV"). */
+    fun leagueForText(text: String): League? {
+        if (text.isBlank()) return null
+        val lower = text.lowercase(Locale.US)
+        val (padded, normWords) = padAndWords(lower)
+        val tokens = (EpgMatch.tokens(EpgMatch.normalize(lower)) + SportTeams.tokens(lower)).distinct()
+        return leagueFor(padded, normWords, tokens)
+    }
+
     private fun leagueFor(padded: String, normWords: List<String>, tokens: List<String>): League? {
         var best: League? = null
         var bestLength = -1
@@ -614,8 +640,9 @@ object SportsEngine {
      */
     private val NOT_MATCH_MARKERS = listOf(
         // replays and shortened cuts
-        "mini", "replay", "encore", "repeat", "delayed", "condensed",
-        "classic", "best of", "highlights", "extended highlights",
+        "mini", "replay", "replays", "encore", "repeat", "delayed", "condensed",
+        "rerun", "re-air", "reair", "as-live", "as live",
+        "best of", "highlights", "hlts", "extended highlights",
         // studio shows around the match
         "pre-game", "pre game", "pregame", "post-game", "post game",
         "pre-match", "pre match", "post-match", "post match",
@@ -623,6 +650,49 @@ object SportsEngine {
         "countdown", "press conference", "team news", "studio", "wrap",
         "watchalong", "watch along",
     )
+
+    /** Real competitions carrying the word "classic" that are live events, not replays. */
+    private val REAL_CLASSIC_RE = Regex(
+        "\\b(?:world baseball classic|winter classic|stadium classic|heritage classic|mlb classic|classic boxing)\\b",
+        RegexOption.IGNORE_CASE,
+    )
+    private val CLASSIC_REPLAY_RE = Regex("\\bclassic\\b", RegexOption.IGNORE_CASE)
+
+    /** XMLTV categories that explicitly reject replays and studio/talk shows (precedence over "Sports event"). */
+    private val REJECT_CATEGORIES = setOf("classic sport event", "sports non-event", "sports talk")
+
+    /** Women's and youth/reserve markers (m3u-editor SportsAedResolver): prevents cross-division mismatches. */
+    private val WOMENS_WORD_RE = Regex(
+        "\\b(?:women|womens|woman|ladies|girls|wsl|wnba|nwsl|uwcl|wbbl|aflw|nrlw|ncaaw|wbb|wcbb|femenil|femenino|femenina|feminin|feminine|frauen|vrouwen)\\b",
+        RegexOption.IGNORE_CASE,
+    )
+    private val WOMENS_BOTH_W_RE = Regex(
+        "\\bw\\s+(?:vs\\.?|v\\.?|@|at)\\s+.+\\bw\\b",
+        RegexOption.IGNORE_CASE,
+    )
+    private val YOUTH_WORD_RE = Regex(
+        "\\b(?:u1[7-9]|u2[0-3]|under\\s*(?:1[7-9]|2[0-3])|youth|junior|juniors|academy|reserves)\\b",
+        RegexOption.IGNORE_CASE,
+    )
+    private val WOMENS_LEAGUE_KEYS = setOf("wnba", "nwsl", "wsl", "uwcl", "wbbl", "aflw", "nrlw", "wta", "lpga", "ncaaw")
+
+    fun isWomensText(text: String): Boolean =
+        WOMENS_WORD_RE.containsMatchIn(text) || WOMENS_BOTH_W_RE.containsMatchIn(text)
+
+    fun isYouthText(text: String): Boolean = YOUTH_WORD_RE.containsMatchIn(text)
+
+    fun isWomensLeague(leagueKey: String?): Boolean =
+        leagueKey != null && (leagueKey in WOMENS_LEAGUE_KEYS || leagueKey.contains("women", true))
+
+    fun isYouthLeague(leagueKey: String?): Boolean =
+        leagueKey != null && YOUTH_WORD_RE.containsMatchIn(leagueKey)
+
+    private fun isReplayOrNonEvent(heading: String, categories: List<String>): Boolean {
+        if (categories.any { it.trim().lowercase(Locale.US) in REJECT_CATEGORIES }) return true
+        if (NOT_MATCH_REGEX.containsMatchIn(heading)) return true
+        if (CLASSIC_REPLAY_RE.containsMatchIn(heading) && !REAL_CLASSIC_RE.containsMatchIn(heading)) return true
+        return false
+    }
 
     private val NOT_MATCH_REGEX = Regex(
         NOT_MATCH_MARKERS.joinToString("|") { "\\b" + Regex.escape(it) + "\\b" }
@@ -747,11 +817,11 @@ object SportsEngine {
         subTitle: String = "",
         categories: List<String> = emptyList(),
     ): Info {
-        val titleLower = title.lowercase(Locale.US)
-        val subLower = subTitle.lowercase(Locale.US)
+        val titleLower = SportTeams.repairMojibake(title).lowercase(Locale.US)
+        val subLower = SportTeams.repairMojibake(subTitle).lowercase(Locale.US)
         val heading = if (subLower.isBlank()) titleLower else "$titleLower $subLower"
-        // A replay or a studio show is never a live match, whatever teams it names.
-        if (NOT_MATCH_REGEX.containsMatchIn(heading)) {
+        // A replay or a studio show is never a live match, whatever teams it names (categories checked first).
+        if (isReplayOrNonEvent(heading, categories)) {
             return Info(null, "", 0, null, false)
         }
         // Whole words with no stop-word or provider filtering: a feed prefix
@@ -898,7 +968,7 @@ object SportsEngine {
      * Episode Number 16"), so a dash never makes a fixture.
      */
     private val MATCH_TEAMS_RE = Regex(
-        "^(.{2,40}?)\\s+(?:vs\\.?|v\\.?|x|@)\\s+(.{2,40}?)(?:(?:\\s+[\\-\u2013\u2014]|\\s*[\u2013\u2014(]).*)?$",
+        "^(.{2,40}?)\\s+(?:vs\\.?|v\\.?|x|@|at)\\s+(.{2,40}?)(?:(?:\\s+[\\-\u2013\u2014]|\\s*[\u2013\u2014(]).*)?$",
         RegexOption.IGNORE_CASE,
     )
 
@@ -929,9 +999,10 @@ object SportsEngine {
         val (padded, normWords) = padAndWords(text)
         val tokens = (EpgMatch.tokens(EpgMatch.normalize(text)) + SportTeams.tokens(text)).distinct()
         if (leagueFor(padded, normWords, tokens) != null) return true
-        if (tokens.any { it in SINGLE_DEF_TERMS }) return true
+        // "TNT Sports 1" carries no league and no sport name of its own.
+        if (tokens.any { it in SINGLE_DEF_TERMS || it == "sport" || it == "sports" }) return true
         if (normWords.any { w -> MULTI_DEF_BY_FIRST[w]?.any { it.padded in padded } == true }) return true
-        return BROADCASTERS.any { text.contains(it) }
+        return namesBroadcaster(normWords)
     }
 
     /** A repeat feed can start up to two hours later than the main feed. */
@@ -988,8 +1059,10 @@ object SportsEngine {
     }
 
     /** A listing may start this long before kick-off, or this long after it. */
-    private const val FEED_EARLY_MS = 60 * 60_000L
+    /** A listing may start this long before kick-off, or this long after it (Teamarr 90m pregame anchor). */
+    private const val FEED_EARLY_MS = 90 * 60_000L
     private const val FEED_LATE_MS = 30 * 60_000L
+    private const val MAX_SLOT_CONTAINMENT_MS = 6 * 3_600_000L
 
     /** Words a listing leaves off a club name: "Leicester" for Leicester City. */
     private val CLUB_SUFFIXES = setOf(
@@ -1002,12 +1075,13 @@ object SportsEngine {
         "manchester", "sheffield", "bristol", "madrid", "milan", "munich", "rome",
         "lisbon", "porto", "belgrade", "zagreb", "bucharest", "istanbul", "moscow",
         "sydney", "melbourne", "brisbane", "london", "glasgow", "dublin",
+        "new", "los", "san", "chicago", "toronto", "washington", "boston", "detroit", "tampa",
     )
 
-    /** The two sides of a listing, split at "v" or "vs". */
-    private val SIDES = Regex("\\s+(?:vs\\.?|v\\.?)\\s+", RegexOption.IGNORE_CASE)
+    /** The two sides of a listing, split at "v", "vs", "@" or "at". */
+    private val SIDES = Regex("\\s+(?:vs\\.?|v\\.?|@|at)\\s+", RegexOption.IGNORE_CASE)
 
-    /** Short forms a guide uses for a club, as the full words a feed sends. */
+    /** Short forms and nicknames a guide uses for a club, as the full words a feed sends. */
     private val CLUB_ALIASES = mapOf(
         "man" to "manchester",
         "utd" to "united",
@@ -1021,6 +1095,36 @@ object SportsEngine {
         "atleti" to "atletico",
         "psg" to "paris saint germain",
         "bvb" to "borussia dortmund",
+        "gladbach" to "borussia monchengladbach",
+        "ny" to "new york",
+        "st" to "saint",
+        "okc" to "oklahoma city",
+        "gsw" to "golden state",
+        "phx" to "phoenix",
+        "nycfc" to "new york city",
+        "lafc" to "los angeles fc",
+        "dbacks" to "diamondbacks",
+        "niners" to "49ers",
+        "bucs" to "buccaneers",
+        "pats" to "patriots",
+        "jags" to "jaguars",
+        "phils" to "phillies",
+        "caps" to "capitals",
+        "pens" to "penguins",
+        "habs" to "canadiens",
+        "leafs" to "maple leafs",
+        "sens" to "senators",
+        "avs" to "avalanche",
+        "cavs" to "cavaliers",
+        "mavs" to "mavericks",
+        "twolves" to "timberwolves",
+        "sixers" to "76ers",
+        "blazers" to "trail blazers",
+        "pies" to "magpies",
+        "roos" to "kangaroos",
+        "dons" to "bombers",
+        "chooks" to "roosters",
+        "bunnies" to "rabbitohs",
     )
 
     /** Club-type words and articles carry no identity on their own. */
@@ -1029,42 +1133,165 @@ object SportsEngine {
         "rcd", "ca", "club", "the", "de", "do", "da",
     )
 
-    /** Words of a club name, with short forms written out and noise dropped. */
-    private fun clubTokens(raw: String): List<String> =
-        EpgMatch.tokens(EpgMatch.normalize(raw))
+    /** Words of a club name, with mojibake repair, city translations, short forms expanded and noise dropped. */
+    internal fun clubTokens(raw: String): List<String> =
+        SportTeams.tokens(raw)
             .flatMap { token -> (CLUB_ALIASES[token] ?: token).split(' ') }
             .filter { it.length > 1 && it !in CLUB_STOPWORDS }
 
     /**
+     * Checks whether [kickOff] aligns with [program]: either starting within
+     * [-90m, +30m] of kickoff, or kickoff falls inside the programme slot (up to 6h).
+     */
+    internal fun timeFitsBroadcast(kickOff: Long, program: Program): Boolean {
+        if (kickOff <= 0L) return true
+        val startDelta = program.start - kickOff
+        if (startDelta in -FEED_EARLY_MS..FEED_LATE_MS) return true
+        val slotLen = program.stop - program.start
+        return slotLen in 1L..MAX_SLOT_CONTAINMENT_MS && kickOff in program.start until program.stop
+    }
+
+    /**
      * Does this guide programme carry the fixture, so it can lend it a channel?
      *
-     * Both clubs must be named in the listing, and the listing must sit near
-     * kick-off. One club alone is not enough: a studio show or another match on
-     * that channel would then be offered as the place to watch it. Short club
-     * forms ("Man Utd", "Nott'm Forest") read the same as the full name.
+     * Both clubs must be named in the listing, division (women's/youth) and
+     * cross-league identity must not contradict, and the listing must sit near
+     * kick-off. Short club forms ("Man Utd", "Nott'm Forest", "Cubs at Cardinals")
+     * read the same as the full name.
      */
-    fun sameBroadcast(home: String, away: String, kickOff: Long, event: Event): Boolean {
-        if (kickOff > 0L) {
-            val start = event.program.start - kickOff
-            if (start < -FEED_EARLY_MS || start > FEED_LATE_MS) return false
-        }
+    fun sameBroadcast(
+        home: String,
+        away: String,
+        kickOff: Long,
+        event: Event,
+        leagueKey: String? = null,
+    ): Boolean {
+        if (!timeFitsBroadcast(kickOff, event.program)) return false
         // The same text can come from the headline and the title; keep it once.
         val text = listOf(event.headline, event.program.title, event.program.subTitle)
             .filter { it.isNotBlank() }
             .distinct()
             .joinToString(" ")
+        // Women's / youth division guard: never bind a women's or youth broadcast to a senior men's fixture.
+        if (leagueKey != null) {
+            val wantWomen = isWomensLeague(leagueKey) || isWomensText(home) || isWomensText(away)
+            val hasWomen = isWomensText(text) || isWomensLeague(event.info.leagueKey)
+            if (wantWomen != hasWomen) return false
+            val wantYouth = isYouthLeague(leagueKey) || isYouthText(home) || isYouthText(away)
+            val hasYouth = isYouthText(text) || isYouthLeague(event.info.leagueKey)
+            if (wantYouth != hasYouth) return false
+            // Veto-only cross-sport identity check (e.g. NHL Tampa Bay Lightning vs MLB Tampa Bay Rays).
+            if (!SportTeams.couldPlayInLeague(text, leagueKey)) return false
+        }
+        return matchSidesInText(home, away, text, leagueKey)
+    }
+
+    /**
+     * Sky-style `<desc>` fallback (Teamarr `epg_matcher.py`): when a guide title only
+     * names the competition ("Scottish Premiership Football", "Live: College Football")
+     * and buries the matchup in `<desc>`, checks if both teams appear in `<desc>`.
+     * Callers MUST only bind when **exactly one** fixture in the league matches this slot.
+     */
+    internal fun matchesDescription(
+        home: String,
+        away: String,
+        kickOff: Long,
+        event: Event,
+        leagueKey: String?,
+        preTokenizedDesc: Set<String>? = null,
+    ): Boolean {
+        val desc = event.program.description.trim()
+        if (desc.length < 6) return false
+        if (!timeFitsBroadcast(kickOff, event.program)) return false
+        val headingAndDesc = "${event.program.title} ${event.program.subTitle} $desc"
+        if (leagueKey != null) {
+            val wantWomen = isWomensLeague(leagueKey) || isWomensText(home) || isWomensText(away)
+            if (wantWomen != (isWomensText(headingAndDesc) || isWomensLeague(event.info.leagueKey))) return false
+            val wantYouth = isYouthLeague(leagueKey) || isYouthText(home) || isYouthText(away)
+            if (wantYouth != (isYouthText(headingAndDesc) || isYouthLeague(event.info.leagueKey))) return false
+            if (!SportTeams.couldPlayInLeague(desc, leagueKey)) return false
+        }
+        val descTokens = preTokenizedDesc ?: clubTokens(desc).toHashSet()
+        return teamInTokenSet(home, descTokens, leagueKey) && teamInTokenSet(away, descTokens, leagueKey)
+    }
+
+    /**
+     * Tennis match broadcast check (Teamarr `tennis_matcher.py`): matches multi-word
+     * surnames ("Davidovich Fokina vs Cerundolo") while vetoing singles-vs-doubles shape
+     * mismatches ("Sinner" must never match "Sinner/Sonego").
+     */
+    fun sameTennisBroadcast(playerA: String, playerB: String, kickOff: Long, event: Event): Boolean {
+        if (!timeFitsBroadcast(kickOff, event.program)) return false
+        val text = listOf(event.headline, event.program.title, event.program.subTitle)
+            .filter { it.isNotBlank() }
+            .distinct()
+            .joinToString(" ")
+        val cut = SIDES.find(text) ?: return false
+        val leftRaw = text.substring(0, cut.range.first).substringAfterLast(':').trim()
+        val rightRaw = text.substring(cut.range.last + 1).substringBefore(" - ").trim()
+        val matchIsDoubles = '/' in playerA || '/' in playerB
+        val listingIsDoubles = '/' in leftRaw || '/' in rightRaw
+        if (matchIsDoubles != listingIsDoubles) return false
+        fun surnameTokens(name: String): List<String> {
+            val toks = SportTeams.tokens(name).filter { it.length >= 2 }
+            return when {
+                toks.isEmpty() -> emptyList()
+                toks.size == 1 -> toks
+                else -> toks.drop(1) // Drop first name; keeps compound surnames like "davidovich fokina".
+            }
+        }
+        fun sideHits(player: String, sideRaw: String): Boolean {
+            val sideSet = SportTeams.tokens(sideRaw).toHashSet()
+            if (sideSet.isEmpty()) return false
+            val surname = surnameTokens(player)
+            if (surname.isNotEmpty() && surname.all { it in sideSet }) return true
+            val full = SportTeams.tokens(player).filter { it.length >= 2 }
+            return full.isNotEmpty() && full.all { it in sideSet }
+        }
+        return (sideHits(playerA, leftRaw) && sideHits(playerB, rightRaw)) ||
+            (sideHits(playerA, rightRaw) && sideHits(playerB, leftRaw))
+    }
+
+    internal fun teamInTokenSet(teamName: String, haystack: Set<String>, leagueKey: String? = null): Boolean {
+        val full = clubTokens(teamName)
+        if (full.isEmpty()) return false
+        if (full.all { it in haystack }) return true
+        // Try curated aliases from SportTeams (e.g. "Broncos" for "Brisbane Broncos", "Kennesaw St").
+        for (aliasTokens in SportTeams.aliasTokenSets(teamName, leagueKey)) {
+            val clean = aliasTokens.filter { it.length > 1 && it !in CLUB_STOPWORDS }
+            if (clean.isEmpty()) continue
+            if (clean.size == 1 && clean[0] in SHARED_CITIES) continue
+            if (clean.all { it in haystack }) return true
+        }
+        // Suffix-stripped core (e.g. "Leicester" for "Leicester City") unless bare shared city.
+        val core = full.filter { it !in CLUB_SUFFIXES }
+        if (core.isNotEmpty() && !(core.size == 1 && core[0] in SHARED_CITIES) && core.all { it in haystack }) {
+            return true
+        }
+        return false
+    }
+
+    private fun matchSidesInText(home: String, away: String, text: String, leagueKey: String?): Boolean {
         val whole = clubTokens(text).toSet()
         val cut = SIDES.find(text)
         val left = cut?.let { clubTokens(text.substring(0, it.range.first)) }
         val right = cut?.let { clubTokens(text.substring(it.range.last + 1)) }
 
-        // Full name anywhere in the listing, or the listing's own short side.
+        // Full name anywhere in the listing, curated club alias, or the listing's own short side.
         // Left side can carry prefixes -> check tail; right side can carry suffixes/subtitles -> check head.
         fun named(side: String, own: List<String>?, fromTail: Boolean): Boolean {
             val tokens = clubTokens(side)
             if (tokens.isEmpty()) return false
             if (tokens.all { it in whole }) return true
             if (own.isNullOrEmpty()) return false
+            val ownSet = own.toHashSet()
+            // Check curated club aliases inside this side's own tokens (e.g. "Broncos", "Lakers", "Hull KR").
+            for (aliasTokens in SportTeams.aliasTokenSets(side, leagueKey)) {
+                val clean = aliasTokens.filter { it.length > 1 && it !in CLUB_STOPWORDS }
+                if (clean.isEmpty()) continue
+                if (clean.size == 1 && clean[0] in SHARED_CITIES) continue
+                if (clean.all { it in ownSet }) return true
+            }
             for (size in 1..minOf(4, own.size)) {
                 val slice = if (fromTail) own.takeLast(size) else own.take(size)
                 // "Manchester" alone is City or United, so it names neither.

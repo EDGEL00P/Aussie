@@ -74,6 +74,12 @@ data class Shelf(
     val mdblist: String? = null,
 )
 
+/** A named group of shelves shown together on the On Demand home. */
+data class ShelfSection(
+    val title: String,
+    val shelves: List<Shelf>,
+)
+
 data class TmdbEpisode(
     val season: Int,
     val episode: Int,
@@ -117,6 +123,7 @@ data class TmdbFull(
         cast = cast,
         director = director,
         awards = "",
+        tmdbId = card.id.takeIf { it in 1..Int.MAX_VALUE }?.toInt(),
     )
 }
 
@@ -153,13 +160,15 @@ object TmdbShelves {
 
     fun shelves(type: String): List<Shelf> = Collections.shelves(type)
 
+    /** Shelves grouped into named sections, in display order. */
+    fun sections(type: String): List<ShelfSection> = Collections.sections(type)
+
     /**
-     * The same shelves with MDBList's charts added when the viewer has a key
-     * for it. They sit just under the shelf that feeds the featured title, so
-     * a chart is near the top without taking that title's place.
+     * The same sections with MDBList charts added when the viewer has a key for
+     * them. They sit just under the shelf that feeds the featured title.
      */
-    fun shelves(type: String, prefs: Prefs): List<Shelf> {
-        val base = shelves(type)
+    fun sections(type: String, prefs: Prefs): List<ShelfSection> {
+        val base = sections(type)
         if (prefs.mdblistKey.isBlank() || base.isEmpty()) return base
         val charts = listOf("trending" to "Trending Now", "popular" to "Most Popular").map { (slug, title) ->
             Shelf(
@@ -167,12 +176,21 @@ object TmdbShelves {
                 title = "$title (MDBList)",
                 type = type,
                 path = "",
-                section = "TOP RANKED",
+                section = Collections.TOP,
                 mdblist = slug,
             )
         }
-        return base.take(1) + charts + base.drop(1)
+        val first = base.firstOrNull() ?: return base
+        val top = first.shelves
+        val mergedTop = ShelfSection(first.title, top.take(1) + charts + top.drop(1))
+        return listOf(mergedTop) + base.drop(1)
     }
+
+    /**
+     * Flat shelves with MDBList charts added when configured. Kept for callers
+     * that only need the list (e.g. Home's categories picker).
+     */
+    fun shelves(type: String, prefs: Prefs): List<Shelf> = sections(type, prefs).flatMap { it.shelves }
 
     private fun <V> lruCache(max: Int): MutableMap<String, V> = java.util.Collections.synchronizedMap(
         object : LinkedHashMap<String, V>(64, 0.75f, true) {
@@ -275,7 +293,10 @@ object TmdbShelves {
                     }
                 }
                 try {
-                    cinemetaPage(shelf, page).also { setError(null) }
+                    val fallback = cinemetaPage(shelf, page)
+                    // An empty fallback is not a recovery: keep the error visible.
+                    if (fallback.isNotEmpty()) setError(null)
+                    fallback
                 } catch (cancel: CancellationException) {
                     throw cancel
                 } catch (e: Exception) {
@@ -289,8 +310,10 @@ object TmdbShelves {
                     throw e
                 }
             }
-            if (loaded.isNotEmpty()) disk?.write(cacheKey, cardsToJson(loaded))
-            pages[cacheKey] = loaded
+            if (loaded.isNotEmpty()) {
+                disk?.write(cacheKey, cardsToJson(loaded))
+                pages[cacheKey] = loaded
+            }
             loaded
         }
     }
@@ -300,14 +323,50 @@ object TmdbShelves {
         (1..count).flatMap { attempt { page(prefs, shelf, it) }.getOrDefault(emptyList()) }
             .distinctBy { it.id }
 
-    private val fulls = ConcurrentHashMap<String, TmdbFull>()
+    private data class FullCacheEntry(val atMs: Long, val hasTmdbKey: Boolean, val full: TmdbFull)
+    private val fulls = ConcurrentHashMap<String, FullCacheEntry>()
+    private const val FULL_TTL_MS = 60L * 60L * 1000L
+    private const val FULL_MAX_ENTRIES = 128
+
+    private fun cachedFull(key: String, hasKey: Boolean): TmdbFull? {
+        val entry = fulls[key] ?: return null
+        if (System.currentTimeMillis() - entry.atMs > FULL_TTL_MS) {
+            fulls.remove(key)
+            return null
+        }
+        // Never keep serving a keyless Cinemeta entry once a TMDB key is configured.
+        if (hasKey && !entry.hasTmdbKey) return null
+        return entry.full
+    }
+
+    private fun storeFull(key: String, hasKey: Boolean, full: TmdbFull) {
+        if (fulls.size >= FULL_MAX_ENTRIES) {
+            fulls.entries.minByOrNull { it.value.atMs }?.key?.let { fulls.remove(it) }
+        }
+        fulls[key] = FullCacheEntry(System.currentTimeMillis(), hasKey, full)
+    }
 
     suspend fun full(prefs: Prefs, card: TmdbCard): TmdbFull {
-        fulls[card.key]?.let { return it }
+        val hasKey = usesTmdb(prefs)
+        cachedFull(card.key, hasKey)?.let { return it }
         return fullLocks.getOrPut(card.key) { Mutex() }.withLock {
-            fulls[card.key]?.let { return@withLock it }
+            cachedFull(card.key, hasKey)?.let { return@withLock it }
+            var usedTmdb = false
             val result = withContext(Dispatchers.IO) {
-                if ((card.id < 0 || !usesTmdb(prefs)) && card.imdbId != null) return@withContext cinemetaFull(card)
+                if ((card.id < 0 || !hasKey) && card.imdbId != null) return@withContext cinemetaFull(card)
+                if (!hasKey || card.id <= 0) {
+                    return@withContext TmdbFull(
+                        card = card,
+                        imdbId = card.imdbId,
+                        genres = emptyList(),
+                        runtimeMin = 0,
+                        cast = emptyList(),
+                        director = emptyList(),
+                        trailer = null,
+                        seasons = emptyList(),
+                        logo = null,
+                    )
+                }
                 val tv = card.type == "tv"
                 val o = try {
                     JSONObject(
@@ -328,6 +387,7 @@ object TmdbShelves {
                     if (card.imdbId != null) return@withContext cinemetaFull(card)
                     throw e
                 }
+                usedTmdb = true
                 // The plain TV credits cover only the latest season.
                 val credits = o.optJSONObject(if (tv) "aggregate_credits" else "credits")
                 val crew = credits?.optJSONArray("crew")
@@ -344,14 +404,14 @@ object TmdbShelves {
                     cast = people(credits?.optJSONArray("cast"), "name", 10),
                     castPeople = peopleRefs(credits?.optJSONArray("cast"), 16),
                     // A show is made by its creators; an episode's director is not the show's.
-                    director = if (tv) people(o.optJSONArray("created_by"), "name", 4).ifEmpty { crewNames(crew) } else crewNames(crew),
+                    director = if (tv) people(o.optJSONArray("created_by"), "name", 4).ifEmpty { crewNames(crew, allowExecutiveProducer = true) } else crewNames(crew, allowExecutiveProducer = false),
                     trailer = pickTrailer(videos),
                     seasons = seasonNumbers(o.optJSONArray("seasons")),
                     logo = pickLogo(o.optJSONObject("images")?.optJSONArray("logos")),
                     certification = pickCertification(o, card.type),
                 )
             }
-            fulls[card.key] = result
+            storeFull(card.key, usedTmdb, result)
             result
         }
     }
@@ -468,7 +528,8 @@ object TmdbShelves {
         val arr = JSONArray(raw)
         return (0 until arr.length()).mapNotNull { i ->
             val o = arr.optJSONObject(i) ?: return@mapNotNull null
-            val id = o.optLong("id").takeIf { it > 0 } ?: return@mapNotNull null
+            // Cinemeta/collection cards use synthetic negative IDs; accept any non-zero id.
+            val id = o.optLong("id").takeIf { it != 0L } ?: return@mapNotNull null
             val title = o.strOrNull("title") ?: return@mapNotNull null
             TmdbCard(
                 id = id,
@@ -503,20 +564,22 @@ object TmdbShelves {
             PersonRef(
                 id = id,
                 name = name,
-                character = o.str("character"),
+                // TV aggregate_credits carry roles[]; movies carry character.
+                character = o.strOrNull("character")
+                    ?: o.optJSONArray("roles")?.optJSONObject(0)?.strOrNull("character").orEmpty(),
                 profile = o.str("profile_path").takeIf { it.startsWith("/") }?.let { "$IMG/w185$it" },
                 order = o.optInt("order", i),
             )
         }
     }
 
-    private fun crewNames(crew: JSONArray?): List<String> {
+    private fun crewNames(crew: JSONArray?, allowExecutiveProducer: Boolean = false): List<String> {
         if (crew == null) return emptyList()
         val directors = (0 until crew.length()).mapNotNull { i ->
             val o = crew.optJSONObject(i) ?: return@mapNotNull null
             if (o.str("job") == "Director") o.strOrNull("name") else null
         }.distinct().take(4)
-        if (directors.isNotEmpty()) return directors
+        if (directors.isNotEmpty() || !allowExecutiveProducer) return directors
         return (0 until crew.length()).mapNotNull { i ->
             val o = crew.optJSONObject(i) ?: return@mapNotNull null
             if (o.str("job") == "Executive Producer") o.strOrNull("name") else null
@@ -668,6 +731,17 @@ object PlaylistMatch {
         "VOD", "MOVIES", "MOVIE", "SERIES", "SHOWS", "TV", "KIDS", "SPORT", "SPORTS",
         "PPV", "LIVE", "NEWS", "RADIO", "MUSIC", "24", "7", "NEW", "TOP", "HOT", "ALL",
     )
+    /** Explicit non-English 2-3 letter IPTV country/language tags so English words like HBO/BBC/FOX/War stay kept (M24). */
+    private val FOREIGN_SHORT = setOf(
+        "AR", "ARA", "DE", "DEU", "GER", "FR", "FRA", "FRE", "ES", "ESP", "SPA", "IT", "ITA",
+        "PT", "POR", "BR", "BRA", "RU", "RUS", "TR", "TUR", "NL", "NLD", "DUT", "PL", "POL",
+        "RO", "RON", "ROM", "GR", "GRE", "EL", "HE", "HEB", "IL", "HI", "HIN", "IN", "IND",
+        "PK", "PAK", "UR", "BG", "BGR", "CZ", "CZE", "HU", "HUN", "SE", "SWE", "SV", "NO", "NOR",
+        "DK", "DAN", "DA", "FI", "FIN", "KR", "KOR", "KO", "JP", "JPN", "JA", "CN", "CHN", "ZH",
+        "VN", "VIE", "VI", "TH", "THA", "ID", "MY", "MS", "PH", "FIL", "MX", "MEX", "LAT",
+        "AL", "ALB", "SRB", "HR", "HRV", "BA", "BIH", "MK", "SK", "SI", "LT", "LV", "EE",
+        "UA", "UKR", "FA", "IR", "AF", "KU", "KUR", "SO", "BE", "CH", "AT", "EXYU",
+    )
     private val FOREIGN_LONG = setOf(
         "ARABIC", "FRENCH", "GERMAN", "SPANISH", "ITALIAN", "PORTUGUESE", "TURKISH", "RUSSIAN",
         "HINDI", "TAMIL", "TELUGU", "MALAYALAM", "KANNADA", "PUNJABI", "BENGALI", "MARATHI",
@@ -680,9 +754,9 @@ object PlaylistMatch {
     private val BRACKET_TAG = Regex("""\[([^\]]+)]|\(([^)]+)\)""")
 
     /**
-     * A group name counts as English when every language signal is English or
-     * neutral. A group with no tag at all is treated as English (many panels
-     * only tag the foreign rows).
+     * A group name counts as English when no bracket/prefix tag names a foreign
+     * language or country. Unlabelled English groups (HBO, BBC, FOX, War, A24)
+     * are never falsely rejected (M24).
      */
     fun isEnglish(group: String): Boolean {
         val tags = ArrayList<String>(4)
@@ -693,15 +767,21 @@ object PlaylistMatch {
                 if (tag.isNotEmpty()) tags += tag
             }
         }
-        // Also look at leading token like "EN - ..." or "AR| ..."
-        val lead = group.trim().takeWhile { it.isLetterOrDigit() }.uppercase()
-        if (lead.isNotEmpty() && lead.length <= 4) tags += lead
+        // Check whole words for explicit full foreign language names ("Turkish Series", "French Movies").
+        val words = group.uppercase().split(Regex("[^A-Z0-9]+")).filter { it.isNotEmpty() }
+        if (words.any { it in FOREIGN_LONG }) return false
+        // Only treat a short leading token as a region/language prefix when followed by a delimiter ("FR | ...", "DE - ...", "AR: ...").
+        val trimmed = group.trim()
+        val lead = trimmed.takeWhile { it.isLetterOrDigit() }.uppercase()
+        val after = trimmed.drop(lead.length).trimStart()
+        val hasDelimiter = after.startsWith("|") || after.startsWith("-") || after.startsWith(":") || after.startsWith("/")
+        if (lead.isNotEmpty() && lead.length <= 4 && hasDelimiter) {
+            tags += lead
+        }
         if (tags.isEmpty()) return true
-        var sawEnglish = false
         for (tag in tags) {
-            if (tag in ENGLISH_TAGS) { sawEnglish = true; continue }
-            if (tag in NEUTRAL_TAGS) continue
-            if (tag.length <= 3 || tag in FOREIGN_LONG) return false
+            if (tag in ENGLISH_TAGS || tag in NEUTRAL_TAGS) continue
+            if (tag in FOREIGN_SHORT || tag in FOREIGN_LONG) return false
         }
         return true
     }

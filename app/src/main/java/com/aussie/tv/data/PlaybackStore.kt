@@ -43,9 +43,18 @@ class PlaybackStore(context: Context, private val db: CatalogDb? = CatalogDb.get
     }
 
     // SharedPreferences stays the instant, non-blocking read mirror; SQLite mirrors asynchronously on IO.
-    fun position(key: String): Long = prefs.getLong("pos:$key", 0L)
+    // Reads fall back to the pre-80 bare-tmdb spelling (`tmdb:603`), so progress saved by
+    // an older build survives the typed key (`tmdb:movie:603`) without a rewrite.
+    fun position(key: String): Long = readLong("pos", key)
 
-    fun duration(key: String): Long = prefs.getLong("dur:$key", 0L)
+    fun duration(key: String): Long = readLong("dur", key)
+
+    private fun readLong(prefix: String, key: String): Long {
+        val direct = prefs.getLong("$prefix:$key", Long.MIN_VALUE)
+        if (direct != Long.MIN_VALUE) return direct
+        val old = MediaKeys.legacyKey(key) ?: return 0L
+        return prefs.getLong("$prefix:$old", 0L)
+    }
 
     fun savePosition(key: String, positionMs: Long, durationMs: Long) {
         if (durationMs <= 0L || positionMs <= 0L) return
@@ -61,13 +70,23 @@ class PlaybackStore(context: Context, private val db: CatalogDb? = CatalogDb.get
 
     fun clearPosition(key: String) {
         val seen = watched(key)
-        prefs.edit().remove("pos:$key").remove("dur:$key").apply()
+        val editor = prefs.edit().remove("pos:$key").remove("dur:$key")
+        val old = MediaKeys.legacyKey(key)
+        if (old != null) editor.remove("pos:$old").remove("dur:$old")
+        editor.apply()
         db?.let { database ->
-            ioExecutor.execute { runCatching { database.putProgress(key, null, 0L, 0L, seen) } }
+            ioExecutor.execute {
+                runCatching { database.putProgress(key, null, 0L, 0L, seen) }
+                if (old != null) runCatching { database.putProgress(old, null, 0L, 0L, seen) }
+            }
         }
     }
 
-    fun watched(key: String): Boolean = prefs.getBoolean("seen:$key", false)
+    fun watched(key: String): Boolean {
+        if (prefs.contains("seen:$key")) return prefs.getBoolean("seen:$key", false)
+        val old = MediaKeys.legacyKey(key) ?: return false
+        return prefs.getBoolean("seen:$old", false)
+    }
 
     fun markWatched(key: String, watched: Boolean = true) {
         val pos = position(key)
@@ -112,6 +131,92 @@ class PlaybackStore(context: Context, private val db: CatalogDb? = CatalogDb.get
 
     fun saveFetchedSegments(key: String, segments: List<SkipSegment>) {
         prefs.edit().putString("fetched:$key", writeSegments(segments)).apply()
+    }
+
+    /**
+     * Per-series / per-title / per-channel track & sync memory. The title part is
+     * the same key as resume ([MediaKeys]) with no episode suffix, so every episode
+     * of a show remembers one set of tracks and one speed.
+     */
+    fun trackScopeKey(request: PlayRequest): String {
+        request.channelId?.takeIf { it.isNotBlank() }?.let { return "ch:$it" }
+        MediaKeys.forTitle(request.imdbId, request.tmdbId, request.mediaType)?.let { return it }
+        return request.progressKey
+    }
+
+    fun audioPref(scopeKey: String): String? = prefs.getString("aud:$scopeKey", null)?.takeIf { it.isNotBlank() }
+
+    fun saveAudioPref(scopeKey: String, value: String) {
+        prefs.edit().putString("aud:$scopeKey", value).apply()
+    }
+
+    /** Returns null if never chosen, "off" if explicitly disabled, else "lang|label". */
+    fun subtitlePref(scopeKey: String): String? = prefs.getString("sub:$scopeKey", null)?.takeIf { it.isNotBlank() }
+
+    fun saveSubtitlePref(scopeKey: String, value: String) {
+        prefs.edit().putString("sub:$scopeKey", value).apply()
+    }
+
+    fun subtitleDelayMs(scopeKey: String): Int = prefs.getInt("subDelay:$scopeKey", 0)
+
+    fun saveSubtitleDelayMs(scopeKey: String, ms: Int) {
+        val clamped = ms.coerceIn(-SubtitleDelayRenderer.MAX_MS, SubtitleDelayRenderer.MAX_MS)
+        if (clamped == 0) prefs.edit().remove("subDelay:$scopeKey").apply()
+        else prefs.edit().putInt("subDelay:$scopeKey", clamped).apply()
+    }
+
+    fun audioDelayMs(scopeKey: String): Int = prefs.getInt("audDelay:$scopeKey", 0)
+
+    fun saveAudioDelayMs(scopeKey: String, ms: Int) {
+        val clamped = ms.coerceIn(-AudioDelaySink.MAX_MS, AudioDelaySink.MAX_MS)
+        if (clamped == 0) prefs.edit().remove("audDelay:$scopeKey").apply()
+        else prefs.edit().putInt("audDelay:$scopeKey", clamped).apply()
+    }
+
+    /** Remembered playback speed scoped to a show (or title). */
+    fun playbackSpeed(scopeKey: String): Float =
+        prefs.getFloat("spd:$scopeKey", 1f).takeIf { it.isFinite() }?.coerceIn(0.5f, 3f) ?: 1f
+
+    fun savePlaybackSpeed(scopeKey: String, speed: Float) {
+        if (!speed.isFinite() || kotlin.math.abs(speed - 1f) < 0.01f) prefs.edit().remove("spd:$scopeKey").apply()
+        else prefs.edit().putFloat("spd:$scopeKey", speed.coerceIn(0.5f, 3f)).apply()
+    }
+
+    /** Removes all saved progress/watched state for one title key. */
+    fun removeHistory(key: String) {
+        val old = MediaKeys.legacyKey(key)
+        prefs.edit().apply {
+            remove("pos:$key"); remove("dur:$key"); remove("seen:$key"); remove("rfrac:$key")
+            if (old != null) {
+                remove("pos:$old"); remove("dur:$old"); remove("seen:$old"); remove("rfrac:$old")
+            }
+        }.apply()
+        db?.let { database ->
+            ioExecutor.execute {
+                runCatching { database.putProgress(key, null, 0L, 0L, false) }
+                if (old != null) runCatching { database.putProgress(old, null, 0L, 0L, false) }
+            }
+        }
+    }
+
+    /** Remote tracker fractional resume (0.0..1.0) when local duration is not yet known. */
+    fun saveRemoteFraction(key: String, fraction: Float) {
+        if (fraction <= 0.01f || fraction >= 0.92f) return
+        if (position(key) > 0L || watched(key)) return
+        prefs.edit().putFloat("rfrac:$key", fraction).apply()
+    }
+
+    fun remoteFraction(key: String): Float {
+        val direct = prefs.getFloat("rfrac:$key", Float.NaN)
+        if (!direct.isNaN()) return direct
+        val old = MediaKeys.legacyKey(key) ?: return 0f
+        return prefs.getFloat("rfrac:$old", 0f)
+    }
+
+    fun clearRemoteFraction(key: String) {
+        val editor = prefs.edit().remove("rfrac:$key")
+        MediaKeys.legacyKey(key)?.let { editor.remove("rfrac:$it") }
+        editor.apply()
     }
 
     private fun readSegments(raw: String): List<SkipSegment> {

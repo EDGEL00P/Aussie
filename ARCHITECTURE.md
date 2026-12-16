@@ -8,7 +8,7 @@ build steps are in `AGENTS.md`, values in `DESIGN.md`, code rules in `STYLE.md`.
 | Package | Files | Holds |
 |---|---|---|
 | `com.aussie.tv` (root) | 2 | `MainActivity.kt` and `BootReceiver.kt`, the process entry points |
-| `data` | 97 | every fetch, parser, cache, preference and phone server |
+| `data` | 96 | every fetch, parser, cache, preference and phone server |
 | `ui` | 44 | the Compose screens and the widgets they share |
 | `service` | 1 | `AussieKeyService.kt`, the accessibility key service |
 | `screensaver` | 1 | `AussieDreamService.kt` and the shared `DreamBackdropController` |
@@ -25,15 +25,14 @@ Taken from every import in the tree.
 | `ui` | `data`, Compose, Android | 289 `data` imports; this is the normal direction |
 | `data` | Android, coroutines, Java, `org.json`, OkHttp | No Compose UI: no composable, no screen |
 | `service` | `data`, `MainActivity` | starts the activity for its settings rows |
-| `screensaver` | `data`, `ui` | `Presets` and `ThemePreset` for the backdrop |
+| `screensaver` | `data`, `ui` | `DesignArt` for the backdrop |
 | root | `data`, `ui` | — |
 
 `data` is allowed two Compose types, and only these:
 
 - **Compose state** in `AppState.kt`, `AppUpdate.kt` and `OnDemand.kt` (`mutableStateOf`,
   `getValue`, `setValue`). This is what lets a screen observe a value without a ViewModel.
-- **`ImageBitmap`** in `Apps.kt` and `SofaBackdrop.kt`, so an icon or wallpaper can be decoded
-  before a screen asks for it.
+- **`ImageBitmap`** in `Apps.kt`, so an icon can be decoded before a screen asks for it.
 
 Two imports point back up, and they are the exceptions:
 
@@ -67,9 +66,10 @@ host → Net / Http (retry, mirrors, Secure DNS)
 - **Preferences are a separate stream.** `SettingsStore` exposes a `StateFlow<Prefs>` over
   SharedPreferences; `Root` collects it with `collectAsState` and hands `prefs` to the screens.
 - **Offline paths sit under `data`:** `CatalogDb` and `CatalogCache` for payloads, and
-  `ShelfPagingSource` with `ShelfRemoteMediator` for Paging 3 shelves.
-- **Playback has its own chain:** a screen calls `state.play(item)` → `PlaybackResolver` →
-  `ResolvedLinks` (a kept direct link with its headers) → the `player` value → `PlayerScreen`.
+  `ShelfPagingSource` for the Paging 3 shelves.
+- **Playback has its own chain:** a screen calls `state.play(item)` → the stream resolves through
+  `StreamResolver` (addon redirect chains) or `ResolvedLinks` (a kept direct link with its
+  headers) → the `player` value → `PlayerScreen`.
 
 ## Where new code starts
 
@@ -78,18 +78,19 @@ host → Net / Http (retry, mirrors, Secure DNS)
 | A screen | `ui/<Name>Screen.kt`, a `Tab` entry in `ui/Chrome.kt`, one branch in the `when` in `ui/Root.kt`, strings in `res/values/strings.xml` |
 | A data source | `data/<Domain>Repository.kt`, an `object` with `suspend` functions through `Http` on `Dispatchers.IO` |
 | A loader for it | a state triplet in `AppState.kt` plus `suspend fun loadX`, called from `Root` or the screen |
-| A preference | `Prefs`, `load()` and the `update()` writer in `SettingsStore.kt`; `StoreMigrations.kt` if an old value needs repair |
-| A theme pack | one entry in `ThemePreset` and one in `WebTheme.PRESETS` |
+| A preference | `Prefs`, `load()` and the `update()` writer in `SettingsStore.kt` |
+| A theme colour | nowhere else: `DesignPalette` in `ui/Theme.kt`, mirrored in `data/WebUi.kt` and `res/values/colors.xml` |
 | A phone page route | `data/RemoteServer.kt` or `data/SetupServer.kt` |
 
 State that must survive leaving a screen goes to `SettingsStore`, `PlaybackStore` or `CatalogDb`.
 State that dies with the screen stays in the composable.
 
-## One preference, three readers
+## The palette, three mirrors
 
-`Prefs.theme` flows from `SettingsStore` to three places: `Root` (`Presets.resolve` → `AuTheme`),
-the phone servers (`WebTheme`), and `AussieDreamService` (`Presets.resolve`). The field mapping
-and the reasons are in `DESIGN.md`.
+There is no theme preference. The fixed palette lives in `DesignPalette`
+(`ui/Theme.kt`) and is mirrored in `res/values/colors.xml` (pre-Compose draws)
+and `data/WebUi.kt` (the phone pages' CSS variables); `AussieDreamService`
+reads `DesignArt` for its backdrop. The reasons are in `DESIGN.md`.
 
 ## Traps
 
@@ -104,5 +105,5 @@ and the reasons are in `DESIGN.md`.
 ## Read next
 
 - [docs/components.md](docs/components.md) for the shared UI parts
-- [docs/DATA_PIPELINES.md](docs/DATA_PIPELINES.md) for the fetch paths
+- [docs/data-pipelines.md](docs/data-pipelines.md) for the fetch paths
 - [docs/playback.md](docs/playback.md) for the player path

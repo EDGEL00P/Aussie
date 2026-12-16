@@ -45,12 +45,16 @@ import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.aussie.tv.DebugSeed
+import com.aussie.tv.R
 import com.aussie.tv.data.AppState
 import com.aussie.tv.data.Channel
+import com.aussie.tv.data.ChannelHygiene
+import com.aussie.tv.data.EpgDatabase
 import com.aussie.tv.data.PlayRequest
 import com.aussie.tv.data.Prefs
 import com.aussie.tv.data.Program
@@ -204,6 +208,8 @@ fun LiveScreen(
     val lastId = state.lastLiveChannelId
     var resumeScrolled by remember { mutableStateOf(false) }
     var resumeFocused by remember { mutableStateOf(false) }
+    // A new last channel (or a reload) gets its own resume scroll.
+    LaunchedEffect(lastId) { resumeScrolled = false }
     LaunchedEffect(filtered, lastId) {
         if (resumeScrolled || lastId == null) return@LaunchedEffect
         val index = filtered.indexOfFirst { it.id == lastId }
@@ -246,12 +252,12 @@ fun LiveScreen(
                     SearchField(
                         query = query,
                         onQueryChange = { query = it },
-                        hint = "Search the guide",
+                        hint = stringResource(R.string.live_search_guide_hint),
                         modifier = Modifier.width(SEARCH_W),
                     )
                     Spacer(Modifier.width(10.dp))
                     // A chip, like the group rail's: one filter, not a second switch.
-                    GroupChip("SPORTS", selected = onlySports) { onlySports = !onlySports }
+                    GroupChip(stringResource(R.string.live_filter_sports), selected = onlySports) { onlySports = !onlySports }
                     Spacer(Modifier.weight(1f))
                 } else {
                     // One line of counts. It names what is on now, or how many
@@ -262,17 +268,17 @@ fun LiveScreen(
                         Modifier.weight(1f, fill = false),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        Txt("${channels.size} CHANNELS", slab(10.sp, MaterialTheme.colorScheme.primary, 2.2.sp), maxLines = 1)
+                        Txt(stringResource(R.string.live_channel_count, channels.size), labelCaps(10.sp, MaterialTheme.colorScheme.primary, 2.2.sp), maxLines = 1)
                         val secondary = when {
-                            filtered.size != channels.size -> "${filtered.size} SHOWING" to MaterialTheme.colorScheme.onSurfaceVariant
-                            onNow > 0 -> "$onNow ON NOW" to MaterialTheme.colorScheme.secondary
+                            filtered.size != channels.size -> stringResource(R.string.live_showing_count, filtered.size) to MaterialTheme.colorScheme.onSurfaceVariant
+                            onNow > 0 -> stringResource(R.string.live_on_now_count, onNow) to MaterialTheme.colorScheme.secondary
                             else -> null
                         }
                         if (secondary != null) {
                             Spacer(Modifier.width(9.dp))
                             Txt(
                                 secondary.first,
-                                slab(10.sp, secondary.second, 1.8.sp),
+                                labelCaps(10.sp, secondary.second, 1.8.sp),
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
                             )
@@ -282,7 +288,7 @@ fun LiveScreen(
                     SearchField(
                         query = query,
                         onQueryChange = { query = it },
-                        hint = "Search channels",
+                        hint = stringResource(R.string.live_search_channels_hint),
                         modifier = Modifier.width(SEARCH_W),
                     )
                 }
@@ -309,8 +315,11 @@ fun LiveScreen(
                     }
                     Spacer(Modifier.width(8.dp))
                 }
-                SegmentBar(listOf("CHANNELS", "GUIDE"), segment) {
-                    segment = it
+                // Local labels; the segment state keeps its canonical values.
+                val segmentChannels = stringResource(R.string.live_segment_channels)
+                val segmentGuide = stringResource(R.string.live_segment_guide)
+                SegmentBar(listOf(segmentChannels, segmentGuide), if (segment == "GUIDE") segmentGuide else segmentChannels) {
+                    segment = if (it == segmentGuide) "GUIDE" else "CHANNELS"
                     group = "ALL"
                 }
             }
@@ -318,9 +327,9 @@ fun LiveScreen(
 
         when {
             !prefs.hasIptv -> EmptyPanel(
-                title = "No Playlist Configured",
-                message = "Add an M3U playlist or an Xtream account in Options to load live channels.",
-                action = "Add playlist",
+                title = stringResource(R.string.live_no_playlist_title),
+                message = stringResource(R.string.live_no_playlist_body),
+                action = stringResource(R.string.home_add_playlist),
                 onAction = { onTab(Tab.Options) },
             )
             segment == "GUIDE" -> GuideView(
@@ -334,24 +343,24 @@ fun LiveScreen(
                 back = guideBack,
             )
             state.iptvError != null && channels.isEmpty() -> EmptyPanel(
-                title = "Playlist Unavailable",
+                title = stringResource(R.string.live_unavailable_title),
                 message = state.iptvError.orEmpty(),
-                action = "Try again",
+                action = stringResource(R.string.action_try_again),
                 onAction = { scope.launch { state.loadIptv(prefs, force = true) } },
             )
             state.iptvLoading && channels.isEmpty() -> LoadingPanel(
-                title = "Loading Channels",
-                source = "Your playlist",
+                title = stringResource(R.string.live_loading_title),
+                source = stringResource(R.string.live_loading_source),
                 onRetry = { scope.launch { state.loadIptv(prefs, force = true) } },
             )
             filtered.isEmpty() -> EmptyPanel(
-                title = "No Channels Found",
+                title = stringResource(R.string.live_no_channels_title),
                 message = if (query.isBlank()) {
-                    "No channels are available in this category. Select another category to continue."
+                    stringResource(R.string.live_no_channels_body)
                 } else {
-                    "No channels match \"$query\". Clear the search to view the full channel list."
+                    stringResource(R.string.live_no_match_body, query)
                 },
-                action = if (query.isBlank()) "All channels" else "Clear search",
+                action = if (query.isBlank()) stringResource(R.string.live_all_channels) else stringResource(R.string.live_clear_search),
                 onAction = {
                     query = ""
                     group = "ALL"
@@ -393,14 +402,17 @@ fun LiveScreen(
                             .focusRequester(listFocus)
                             .onFocusChanged { focus ->
                                 if (focus.hasFocus && !resumeFocused) {
-                                    resumeFocused = true
-                                    if (focusedChannel?.id != lastId) runCatching { lastCard.requestFocus() }
+                                    if (focusedChannel?.id == lastId) {
+                                        resumeFocused = true
+                                    } else if (runCatching { lastCard.requestFocus(); true }.getOrDefault(false)) {
+                                        resumeFocused = true
+                                    }
                                 }
                             },
-                        contentPadding = PaddingValues(bottom = TvLayout.shelfEndPadding),
+                        contentPadding = PaddingValues(start = Space.xs, end = Space.xs, top = Space.xxs, bottom = TvLayout.shelfEndPadding),
                         verticalArrangement = Arrangement.spacedBy(3.dp),
                     ) {
-                        items(filtered, key = { channel -> channel.id }) { channel ->
+                        items(filtered.distinctBy { it.id }, key = { channel -> channel.id }) { channel ->
                             ChannelRow(
                                 channel = channel,
                                 now = nowOn(channel),
@@ -463,7 +475,7 @@ private fun NowDesk(
                 .border(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.34f), RoundedCornerShape(Radii.lg)),
         ) {
             if (channel == null) {
-                Txt("NO STATION", slab(11.sp, MaterialTheme.colorScheme.muted, 2.sp), Modifier.align(Alignment.Center), maxLines = 1)
+                Txt(stringResource(R.string.live_no_station), labelCaps(11.sp, MaterialTheme.colorScheme.muted, 2.sp), Modifier.align(Alignment.Center), maxLines = 1)
             } else {
                 if (tuned) {
                     // The muted stream draws over the plate once it tunes.
@@ -490,7 +502,7 @@ private fun NowDesk(
                 )
                 if (tuned) {
                     Box(Modifier.align(Alignment.TopStart).padding(9.dp)) {
-                        Chip("LIVE", MaterialTheme.colorScheme.secondary)
+                        Chip(stringResource(R.string.live_badge_live), MaterialTheme.colorScheme.secondary)
                     }
                 }
                 Column(Modifier.align(Alignment.BottomStart).fillMaxWidth().padding(11.dp)) {
@@ -504,7 +516,7 @@ private fun NowDesk(
                     Spacer(Modifier.height(1.dp))
                     Txt(
                         channel.group.uppercase(),
-                        slab(9.sp, MaterialTheme.colorScheme.muted, 1.3.sp),
+                        labelCaps(11.sp, MaterialTheme.colorScheme.muted, 1.3.sp),
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )
@@ -515,11 +527,11 @@ private fun NowDesk(
         if (program != null) {
             Spacer(Modifier.height(6.dp))
             Row(verticalAlignment = Alignment.CenterVertically) {
-                Txt("ON NOW", slab(9.5.sp, MaterialTheme.colorScheme.primary, 2.2.sp), maxLines = 1)
+                Txt(stringResource(R.string.live_on_now), labelCaps(9.5.sp, MaterialTheme.colorScheme.primary, 2.2.sp), maxLines = 1)
                 Spacer(Modifier.width(8.dp))
                 Txt(
                     "${hhmm(program.start)} - ${hhmm(program.stop)}",
-                    slab(9.sp, MaterialTheme.colorScheme.muted, 1.2.sp),
+                    labelCaps(11.sp, MaterialTheme.colorScheme.muted, 1.2.sp),
                     maxLines = 1,
                 )
             }
@@ -537,7 +549,7 @@ private fun NowDesk(
                 Modifier
                     .fillMaxWidth()
                     .height(3.dp)
-                    .clip(RoundedCornerShape(2.dp))
+                    .clip(RoundedCornerShape(Radii.pill))
                     .background(MaterialTheme.colorScheme.outlineVariant),
             ) {
                 Box(
@@ -549,17 +561,17 @@ private fun NowDesk(
             }
             Spacer(Modifier.height(3.dp))
             Row(verticalAlignment = Alignment.CenterVertically) {
-                Txt("${minutesLeft(program, nowMs)} MIN LEFT", slab(8.5.sp, MaterialTheme.colorScheme.secondary, 1.3.sp), maxLines = 1)
+                Txt(stringResource(R.string.live_minutes_left, minutesLeft(program, nowMs)), labelCaps(11.sp, MaterialTheme.colorScheme.secondary, 1.3.sp), maxLines = 1)
                 Spacer(Modifier.weight(1f))
-                Txt(hhmm(program.stop), digits(9.sp, MaterialTheme.colorScheme.muted, 1.sp), maxLines = 1)
+                Txt(hhmm(program.stop), digits(11.sp, MaterialTheme.colorScheme.muted, 1.sp), maxLines = 1)
             }
         }
         Spacer(Modifier.weight(1f))
         if (next != null) {
             Row(verticalAlignment = Alignment.CenterVertically) {
-                Txt("NEXT", slab(8.5.sp, MaterialTheme.colorScheme.primary, 1.8.sp), maxLines = 1)
+                Txt(stringResource(R.string.live_next), labelCaps(11.sp, MaterialTheme.colorScheme.primary, 1.8.sp), maxLines = 1)
                 Spacer(Modifier.width(7.dp))
-                Txt(hhmm(next.start), digits(9.sp, MaterialTheme.colorScheme.onSurfaceVariant, 0.8.sp), maxLines = 1)
+                Txt(hhmm(next.start), digits(11.sp, MaterialTheme.colorScheme.onSurfaceVariant, 0.8.sp), maxLines = 1)
             }
             Spacer(Modifier.height(1.dp))
             Txt(next.title, cond(11.sp, MaterialTheme.colorScheme.onSurfaceVariant, 0.3.sp), maxLines = 1, overflow = TextOverflow.Ellipsis)
@@ -586,10 +598,10 @@ private fun ChannelRow(
         modifier = modifier.height(ROW_H),
         shape = RoundedCornerShape(Radii.md),
         baseBorder = Color.Transparent,
-        focusBorder = MaterialTheme.colorScheme.primary,
+        focusBorder = MaterialTheme.colorScheme.focus,
         background = MaterialTheme.colorScheme.background.copy(alpha = 0.38f),
         // Wide rows lift less than cards: the monitor sits 14 dp to the left.
-        scaleTo = 1.04f,
+        scaleTo = FocusScale.row,
         onFocus = onFocus,
         onLongClick = onActions,
         onClick = onClick,
@@ -624,14 +636,14 @@ private fun ChannelRow(
             Spacer(Modifier.width(8.dp))
             Column(horizontalAlignment = Alignment.End) {
                 if (now != null) {
-                    Txt("${hhmm(now.start)}-${hhmm(now.stop)}", slab(8.5.sp, MaterialTheme.colorScheme.secondary, 1.sp), maxLines = 1)
+                    Txt("${hhmm(now.start)}-${hhmm(now.stop)}", labelCaps(11.sp, MaterialTheme.colorScheme.secondary, 1.sp), maxLines = 1)
                     Txt(
-                        next?.let { "NEXT ${hhmm(it.start)}" } ?: "LIVE",
-                        slab(8.5.sp, MaterialTheme.colorScheme.muted, 1.sp),
+                        next?.let { stringResource(R.string.live_next_time, hhmm(it.start)) } ?: stringResource(R.string.live_badge_live),
+                        labelCaps(11.sp, MaterialTheme.colorScheme.muted, 1.sp),
                         maxLines = 1,
                     )
                 } else {
-                    Txt("NO GUIDE", slab(8.5.sp, MaterialTheme.colorScheme.muted, 1.sp), maxLines = 1)
+                    Txt(stringResource(R.string.live_no_guide), labelCaps(11.sp, MaterialTheme.colorScheme.muted, 1.sp), maxLines = 1)
                 }
             }
         }
@@ -643,7 +655,7 @@ private fun ChannelRow(
     }
 }
 
-/** Menu on a channel: favourite, multiview, watch. */
+/** Menu on a channel: favourite, multiview, relink guide, watch. */
 @Composable
 private fun ChannelActions(
     state: AppState,
@@ -651,22 +663,49 @@ private fun ChannelActions(
     onWatch: () -> Unit,
     onDismiss: () -> Unit,
 ) {
+    var pickingGuide by remember(channel.id) { mutableStateOf(false) }
+    if (pickingGuide) {
+        EpgRelinkDialog(
+            state = state,
+            channel = channel,
+            onBack = { pickingGuide = false },
+            onDone = onDismiss,
+        )
+        return
+    }
     val favourite = channel.id in state.favouriteChannels
     val onWall = channel.id in state.multiview
     val wallFull = !onWall && state.multiview.size >= state.multiviewLimit
+    val manualEpg = state.epgOverrideFor(channel.id)
+    val currentEpg = manualEpg ?: channel.epgId
     DialogFrame(onDismiss = onDismiss, width = 640.dp) {
         Column {
-            Txt("CHANNEL", slab(11.sp, MaterialTheme.colorScheme.primary, 2.2.sp), maxLines = 1)
+            Txt(stringResource(R.string.live_channel), labelCaps(11.sp, MaterialTheme.colorScheme.primary, 2.2.sp), maxLines = 1)
             Spacer(Modifier.height(6.dp))
             Txt(channel.name, display(28.sp, MaterialTheme.colorScheme.onSurface, 0.6.sp), maxLines = 1)
             Spacer(Modifier.height(2.dp))
             Txt(
                 if (state.multiviewLimit >= 2) {
-                    "${state.profile.name.uppercase()} PROFILE  -  MULTIVIEW ${state.multiview.size}/${state.multiviewLimit}"
+                    stringResource(
+                        R.string.live_profile_multiview,
+                        state.profile.name.uppercase(),
+                        state.multiview.size,
+                        state.multiviewLimit,
+                    )
                 } else {
-                    "${state.profile.name.uppercase()} PROFILE  -  MULTIVIEW NEEDS 2+ CONNECTIONS"
+                    stringResource(R.string.live_profile_multiview_short, state.profile.name.uppercase())
                 },
-                slab(11.sp, MaterialTheme.colorScheme.muted, 1.6.sp),
+                labelCaps(11.sp, MaterialTheme.colorScheme.muted, 1.6.sp),
+                maxLines = 1,
+            )
+            Spacer(Modifier.height(2.dp))
+            Txt(
+                when {
+                    !manualEpg.isNullOrBlank() -> stringResource(R.string.live_guide_manual, manualEpg)
+                    !currentEpg.isNullOrBlank() -> stringResource(R.string.live_guide_id, currentEpg)
+                    else -> stringResource(R.string.live_guide_unlinked)
+                },
+                labelCaps(11.sp, MaterialTheme.colorScheme.muted, 1.4.sp),
                 maxLines = 1,
             )
             Spacer(Modifier.height(12.dp))
@@ -674,27 +713,179 @@ private fun ChannelActions(
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
                 verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
-                PrimaryButton("Watch", onWatch, glyph = Glyph.Play)
-                GhostButton(if (favourite) "Remove favourite" else "Add to favourites", glyph = Glyph.Star, onClick = {
+                PrimaryButton(stringResource(R.string.live_watch), onWatch, glyph = Glyph.Play)
+                GhostButton(stringResource(if (favourite) R.string.live_remove_favourite else R.string.live_add_favourite), glyph = Glyph.Star, onClick = {
                     state.toggleFavourite(channel.id)
                 })
+                GhostButton(
+                    if (currentEpg.isNullOrBlank()) stringResource(R.string.live_link_guide) else stringResource(R.string.live_relink_guide),
+                    { pickingGuide = true },
+                    glyph = Glyph.Search,
+                )
                 // One stream per tile: an account with one connection has no wall.
                 if (state.multiviewLimit >= 2) GhostButton(
                     when {
-                        onWall -> "Remove from multiview"
-                        wallFull -> "Multiview is full"
-                        else -> "Add to multiview"
+                        onWall -> stringResource(R.string.live_remove_multiview)
+                        wallFull -> stringResource(R.string.live_multiview_full)
+                        else -> stringResource(R.string.live_add_multiview)
                     },
                     { state.toggleMultiview(channel.id) },
                     glyph = Glyph.Plus,
                 )
                 if (state.multiviewLimit >= 2 && state.multiview.isNotEmpty()) {
-                    GhostButton("Open multiview", {
+                    GhostButton(stringResource(R.string.live_open_multiview), {
                         onDismiss()
                         state.openMultiview()
                     }, glyph = Glyph.Multiview)
                 }
                 BackButton(onDismiss)
+            }
+        }
+    }
+}
+
+/** Search stored XMLTV channels and manually bind one to [channel]. */
+@Composable
+private fun EpgRelinkDialog(
+    state: AppState,
+    channel: Channel,
+    onBack: () -> Unit,
+    onDone: () -> Unit,
+) {
+    val initialQuery = remember(channel.id) { ChannelHygiene.clean(channel.name) }
+    var query by remember(channel.id) { mutableStateOf(initialQuery) }
+    var editingQuery by remember { mutableStateOf(false) }
+    var options by remember { mutableStateOf<List<EpgDatabase.ChannelOption>>(emptyList()) }
+    var loading by remember { mutableStateOf(true) }
+    val manualEpg = state.epgOverrideFor(channel.id)
+
+    LaunchedEffect(query) {
+        loading = true
+        options = state.searchEpgChannels(query, 40)
+        loading = false
+    }
+
+    if (editingQuery) {
+        TextInputDialog(
+            title = stringResource(R.string.live_search_guide_channels),
+            hint = stringResource(R.string.live_epg_search_hint),
+            initial = query,
+            onConfirm = {
+                query = it.trim()
+                editingQuery = false
+            },
+            onDismiss = { editingQuery = false },
+        )
+        return
+    }
+
+    DialogFrame(onDismiss = onBack, width = 760.dp) {
+        Column {
+            Txt(stringResource(R.string.live_relink_guide), labelCaps(11.sp, MaterialTheme.colorScheme.primary, 2.2.sp), maxLines = 1)
+            Spacer(Modifier.height(6.dp))
+            Txt(channel.name, display(26.sp, MaterialTheme.colorScheme.onSurface, 0.6.sp), maxLines = 1)
+            Spacer(Modifier.height(10.dp))
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                GhostButton(
+                    if (query.isBlank()) stringResource(R.string.live_epg_search_open) else stringResource(R.string.live_epg_search_query, query),
+                    { editingQuery = true },
+                    glyph = Glyph.Search,
+                )
+                if (query.isNotBlank()) {
+                    GhostButton(stringResource(R.string.live_all), { query = "" })
+                }
+                if (!manualEpg.isNullOrBlank()) {
+                    GhostButton(stringResource(R.string.live_reset_to_auto), {
+                        state.setEpgOverride(channel.id, null)
+                        onDone()
+                    })
+                }
+                BackButton(onBack)
+            }
+            Spacer(Modifier.height(12.dp))
+            when {
+                loading -> Txt(
+                    stringResource(R.string.live_epg_searching),
+                    body(14.sp, MaterialTheme.colorScheme.muted),
+                    maxLines = 1,
+                )
+                options.isEmpty() -> Txt(
+                    if (query.isBlank()) stringResource(R.string.live_epg_no_match_all)
+                    else stringResource(R.string.live_epg_no_match, query),
+                    body(14.sp, MaterialTheme.colorScheme.muted),
+                    maxLines = 2,
+                )
+                else -> LazyColumn(
+                    modifier = Modifier.fillMaxWidth().heightIn(max = 340.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    items(options, key = { it.id }) { option ->
+                        val selected = option.id == manualEpg || (manualEpg == null && option.id == channel.epgId)
+                        var focused by remember { mutableStateOf(false) }
+                        Focusable(
+                            modifier = Modifier.fillMaxWidth(),
+                            shape = RoundedCornerShape(Radii.md),
+                            scaleTo = FocusScale.row,
+                            onFocus = { focused = it },
+                            onClick = {
+                                state.setEpgOverride(channel.id, option.id)
+                                onDone()
+                            },
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .background(
+                                        if (focused) MaterialTheme.colorScheme.primary.copy(alpha = 0.22f)
+                                        else MaterialTheme.colorScheme.surface.copy(alpha = 0.5f),
+                                        RoundedCornerShape(Radii.md),
+                                    )
+                                    .border(
+                                        1.dp,
+                                        if (focused) MaterialTheme.colorScheme.primary
+                                        else MaterialTheme.colorScheme.outline.copy(alpha = 0.25f),
+                                        RoundedCornerShape(Radii.md),
+                                    )
+                                    .padding(horizontal = 14.dp, vertical = 10.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Txt(
+                                        option.name,
+                                        body(15.sp, MaterialTheme.colorScheme.onSurface),
+                                        maxLines = 1,
+                                    )
+                                    Txt(
+                                        "${option.id}  -  ${option.source}",
+                                        labelCaps(10.sp, MaterialTheme.colorScheme.muted, 1.1.sp),
+                                        maxLines = 1,
+                                    )
+                                }
+                                Txt(
+                                    when {
+                                        selected -> stringResource(R.string.live_linked)
+                                        option.hasProgrammes -> stringResource(R.string.live_status_guide)
+                                        else -> stringResource(R.string.live_epg_empty)
+                                    },
+                                    labelCaps(
+                                        10.sp,
+                                        when {
+                                            selected -> MaterialTheme.colorScheme.primary
+                                            option.hasProgrammes -> MaterialTheme.colorScheme.onSurface
+                                            else -> MaterialTheme.colorScheme.muted
+                                        },
+                                        1.4.sp,
+                                    ),
+                                    maxLines = 1,
+                                )
+                            }
+                        }
+                    }
+                }
             }
         }
     }
@@ -710,7 +901,7 @@ private fun IconAction(glyph: Glyph, onClick: () -> Unit) {
         baseBorder = MaterialTheme.colorScheme.outlineVariant,
         focusBorder = MaterialTheme.colorScheme.focus,
         background = MaterialTheme.colorScheme.background.copy(alpha = 0.35f),
-        scaleTo = 1.04f,
+        scaleTo = FocusScale.chip,
         onFocus = { focused = it },
         onClick = onClick,
     ) {
@@ -764,11 +955,11 @@ private fun GroupRail(
 private fun GroupChip(label: String, selected: Boolean, onClick: () -> Unit) {
     Focusable(
         modifier = Modifier.height(36.dp),
-        shape = RoundedCornerShape(18.dp),
+        shape = RoundedCornerShape(Radii.pill),
         baseBorder = if (selected) MaterialTheme.colorScheme.primary.copy(alpha = 0.7f) else MaterialTheme.colorScheme.outlineVariant,
         focusBorder = MaterialTheme.colorScheme.focus,
         background = if (selected) MaterialTheme.colorScheme.primary.copy(alpha = 0.16f) else MaterialTheme.colorScheme.background.copy(alpha = 0.35f),
-        scaleTo = 1.04f,
+        scaleTo = FocusScale.chip,
         onClick = onClick,
     ) {
         Row(

@@ -59,6 +59,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.res.stringResource
 import com.aussie.tv.DebugSeed
 import com.aussie.tv.R
 import com.aussie.tv.data.AppState
@@ -81,7 +82,7 @@ private val CARD = RoundedCornerShape(Radii.xl)
 
 /**
  * Sky palette for the headline panel. It borrows the live theme accent, so the
- * weather screen still belongs to the season or holiday art behind it.
+ * weather screen still belongs to the fixed theme behind it.
  */
 private data class Sky(val glow: Color, val top: Color, val bottom: Color)
 
@@ -92,17 +93,21 @@ private fun skyFor(code: Int, isDay: Boolean): Sky {
     val storm = code in 95..99
     val cloud = code == 3 || code == 45 || code == 48
     return when {
-        // Wet and overnight skies stay cool and neutral: a themed accent would
-        // turn them olive and stop reading as sky.
-        storm -> Sky(Color(0xFFBCA8FF), Color(0xFF2C2244), Color(0xFF0D0A16))
-        // Snow keeps a pale, grey-blue sky of its own, so a cold day never reads
-        // as a rain day. One screen covers every type; only the sky changes.
-        snow -> Sky(Color(0xFFE6F1FB), Color(0xFF243343), Color(0xFF0F1720))
-        rain -> Sky(Color(0xFFA9D8E8), Color(0xFF17313C), Color(0xFF0A1418))
-        !isDay -> Sky(Color(0xFFCFD8F0), Color(0xFF141A2A), Color(0xFF080A12))
+        storm -> Sky(SkyStorm, SkyStormMid, SkyStormDeep)
+        snow -> Sky(SkySnow, SkySnowMid, SkySnowDeep)
+        rain -> Sky(SkyRain, SkyRainMid, SkyRainDeep)
+        !isDay -> Sky(SkyNight, SkyNightMid, SkyNightDeep)
         cloud -> Sky(MaterialTheme.colorScheme.primary, lerp(MaterialTheme.colorScheme.background, MaterialTheme.colorScheme.primary, 0.22f), MaterialTheme.colorScheme.background)
         else -> Sky(MaterialTheme.colorScheme.primary, lerp(MaterialTheme.colorScheme.background, MaterialTheme.colorScheme.primary, 0.42f), MaterialTheme.colorScheme.background)
     }
+}
+
+/** Column weights for the two-column weather layout: hero/details and hours/week. */
+private object Weights {
+    val heroY = 0.40f
+    val detailsY = 0.60f
+    val hourY = 0.44f
+    val weekY = 0.56f
 }
 
 /**
@@ -123,10 +128,6 @@ fun WeatherScreen(
     val scope = rememberCoroutineScope()
     var searchOpen by remember { mutableStateOf(false) }
     var radarOpen by remember { mutableStateOf(false) }
-    // Radar pressed before the forecast arrives must not open by itself later (H57).
-    LaunchedEffect(state.weather == null) {
-        if (state.weather == null) radarOpen = false
-    }
 
     // The hour labels follow the 12/24 dial straight from each hour's own time,
     // so the strip is relabelled at once, with no new forecast (M47).
@@ -139,17 +140,17 @@ fun WeatherScreen(
             PaneSwitch(pane, focusTick, paneFocus, onPane)
             Spacer(Modifier.width(10.dp))
             Column(Modifier.weight(1f)) {
-                Txt("WEATHER", display(21.sp, MaterialTheme.colorScheme.onSurface, 0.5.sp), maxLines = 1)
+                Txt(stringResource(R.string.weather_title), display(21.sp, MaterialTheme.colorScheme.onSurface, 0.5.sp), maxLines = 1)
                 Txt(
                     forecast?.let { "${it.place} - ${it.region}".uppercase() }
-                        ?: "FORECAST AND LOCAL CONDITIONS",
-                    slab(10.sp, MaterialTheme.colorScheme.onSurfaceVariant, 1.5.sp),
+                        ?: stringResource(R.string.weather_subtitle_default),
+                    labelCaps(10.sp, MaterialTheme.colorScheme.onSurfaceVariant, 1.5.sp),
                     maxLines = 1,
                 )
             }
             if (forecast != null) {
                 GhostButton(
-                    "Radar",
+                    stringResource(R.string.weather_radar_action),
                     { radarOpen = true },
                     Modifier.focusProperties { left = paneFocus },
                     glyph = Glyph.Live,
@@ -157,7 +158,7 @@ fun WeatherScreen(
                 Spacer(Modifier.width(6.dp))
             }
             GhostButton(
-                if (prefs.hasPlace) "Change location" else "Not my city?",
+                if (prefs.hasPlace) stringResource(R.string.weather_change_location) else stringResource(R.string.weather_not_my_city),
                 { searchOpen = true },
                 if (forecast == null) Modifier.focusProperties { left = paneFocus } else Modifier,
                 glyph = Glyph.Weather,
@@ -168,26 +169,26 @@ fun WeatherScreen(
         when {
             forecast == null && state.weatherLoading -> WeatherSkeleton()
             forecast == null -> EmptyPanel(
-                title = "Forecast Unavailable",
-                message = state.weatherError ?: "The forecast is currently unavailable. Please check your connection and try again.",
-                action = "Try again",
+                title = stringResource(R.string.weather_unavailable_title),
+                message = state.weatherError ?: stringResource(R.string.weather_unavailable_message),
+                action = stringResource(R.string.action_try_again),
                 onAction = { scope.launch { state.loadWeather(prefs, force = true) } },
             )
             else -> {
                 val sky = skyFor(forecast.code, forecast.isDay)
                 Row(Modifier.fillMaxSize(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                    HeroCard(forecast, sky, prefs.clock24, Modifier.weight(0.40f).fillMaxHeight())
+                    HeroCard(forecast, sky, prefs.clock24, Modifier.weight(Weights.heroY).fillMaxHeight())
                     Column(
-                        Modifier.weight(0.60f).fillMaxHeight(),
+                        Modifier.weight(Weights.detailsY).fillMaxHeight(),
                         verticalArrangement = Arrangement.spacedBy(10.dp),
                     ) {
                         val hasHours = forecast.hours.isNotEmpty()
                         if (hasHours) {
-                            HourCard(forecast, prefs.clock24, Modifier.weight(0.44f).fillMaxWidth())
+                            HourCard(forecast, prefs.clock24, Modifier.weight(Weights.hourY).fillMaxWidth())
                         }
                         WeekCard(
                             forecast,
-                            Modifier.weight(if (hasHours) 0.56f else 1f).fillMaxWidth(),
+                            Modifier.weight(if (hasHours) Weights.weekY else 1f).fillMaxWidth(),
                         )
                     }
                 }
@@ -227,7 +228,7 @@ private fun HeroCard(forecast: Forecast, sky: Sky, clock24: Boolean, modifier: M
                     Spacer(Modifier.height(2.dp))
                     Txt(
                         forecast.region.uppercase().take(34),
-                        slab(10.sp, MaterialTheme.colorScheme.onSurface.copy(alpha = 0.72f), 1.3.sp),
+                        labelCaps(10.sp, MaterialTheme.colorScheme.onSurface.copy(alpha = 0.72f), 1.3.sp),
                         maxLines = 1,
                     )
                 }
@@ -249,7 +250,7 @@ private fun HeroCard(forecast: Forecast, sky: Sky, clock24: Boolean, modifier: M
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Txt(
                     weatherText(forecast.code).uppercase(),
-                    slab(12.sp, sky.glow, 2.sp),
+                    labelCaps(12.sp, sky.glow, 2.sp),
                     Modifier.weight(1f, fill = false),
                     maxLines = 1,
                 )
@@ -263,7 +264,7 @@ private fun HeroCard(forecast: Forecast, sky: Sky, clock24: Boolean, modifier: M
             }
             Spacer(Modifier.weight(1f))
             Row(horizontalArrangement = Arrangement.spacedBy(18.dp)) {
-                Stat("FEELS LIKE", "${forecast.feels} C")
+                Stat("FEELS LIKE", "${forecast.feels}\u00B0C")
                 Stat("WIND", "${forecast.wind} KM/H")
                 Stat("HUMIDITY", "${forecast.humidity}%")
             }
@@ -277,7 +278,7 @@ private fun HeroCard(forecast: Forecast, sky: Sky, clock24: Boolean, modifier: M
 }
 
 /**
- * The sky photograph for a WMO code, cut by scripts/PhotoArt.java. Null only for
+ * The sky photograph for a WMO code. Null only for
  * a code outside the documented set, which keeps the panel's plain gradient.
  */
 private fun skyArt(code: Int, isDay: Boolean): Int? = when {
@@ -319,7 +320,7 @@ private fun SkyArt(code: Int, isDay: Boolean) {
 @Composable
 private fun Stat(label: String, value: String) {
     Column {
-        Txt(label, slab(10.sp, MaterialTheme.colorScheme.onSurface.copy(alpha = 0.6f), 1.2.sp), maxLines = 1)
+        Txt(label, labelCaps(10.sp, MaterialTheme.colorScheme.onSurface.copy(alpha = 0.6f), 1.2.sp), maxLines = 1)
         Spacer(Modifier.height(3.dp))
         Txt(value, cond(14.sp, MaterialTheme.colorScheme.onSurface, 0.8.sp), maxLines = 1)
     }
@@ -338,11 +339,11 @@ private fun SunTrack(
     val progress = sunProgress(sunrise, sunset, nowLocal)
     Column {
         Row(verticalAlignment = Alignment.CenterVertically) {
-            Txt("SUN", slab(10.sp, MaterialTheme.colorScheme.onSurface.copy(alpha = 0.6f), 1.2.sp), maxLines = 1)
+            Txt(stringResource(R.string.weather_sun_label), labelCaps(10.sp, MaterialTheme.colorScheme.onSurface.copy(alpha = 0.6f), 1.2.sp), maxLines = 1)
             Spacer(Modifier.weight(1f))
             Txt(
-                if (isDay) "DAYLIGHT" else "AFTER DARK",
-                slab(10.sp, tint.copy(alpha = 0.9f), 1.2.sp),
+                if (isDay) stringResource(R.string.weather_daylight) else stringResource(R.string.weather_after_dark),
+                labelCaps(10.sp, tint.copy(alpha = 0.9f), 1.2.sp),
                 maxLines = 1,
             )
         }
@@ -402,7 +403,7 @@ private fun precipWord(code: Int): String = weatherKind(code).ifBlank { "RAIN" }
 /** The sky colour of one hour's precipitation: snow reads pale, rain reads teal. */
 @Composable
 private fun precipTint(code: Int): Color =
-    if (weatherKind(code) == "SNOW") Color(0xFFE3F2FF) else MaterialTheme.colorScheme.secondary
+    if (weatherKind(code) == "SNOW") SkySnowTint else MaterialTheme.colorScheme.secondary
 
 /**
  * The next twelve hours as one line: the hours across the top, the temperature
@@ -421,7 +422,7 @@ private fun HourCard(forecast: Forecast, clock24: Boolean, modifier: Modifier) {
             .padding(horizontal = 14.dp, vertical = 8.dp),
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
-            Txt("NEXT 12 HOURS", slab(11.sp, MaterialTheme.colorScheme.onSurface, 2.6.sp), maxLines = 1)
+            Txt(stringResource(R.string.weather_next_12_hours), labelCaps(11.sp, MaterialTheme.colorScheme.onSurface, 2.6.sp), maxLines = 1)
             Spacer(Modifier.weight(1f))
             if (peak > 0) {
                 // Name what falls in the likeliest hour, snow included.
@@ -454,7 +455,7 @@ private fun HourCard(forecast: Forecast, clock24: Boolean, modifier: Modifier) {
                 ) {
                     WeatherGlyph(hour.code, 13.dp, if (index == 0) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant)
                     Spacer(Modifier.width(3.dp))
-                    Txt("${hour.temp} C", cond(14.sp, MaterialTheme.colorScheme.onSurface, 0.5.sp), maxLines = 1)
+                    Txt("${hour.temp}\u00B0C", cond(14.sp, MaterialTheme.colorScheme.onSurface, 0.5.sp), maxLines = 1)
                 }
             }
         }
@@ -474,7 +475,7 @@ private fun TempCurve(hours: List<HourForecast>, tint: Color, modifier: Modifier
     Canvas(modifier) {
         val n = hours.size
         val pad = 4.dp.toPx()
-        val band = size.height - pad * 2
+        val band = (size.height - pad * 2).coerceAtLeast(1f)
         val span = (hi - lo).coerceAtLeast(1).toFloat()
         fun x(i: Int): Float = (i + 0.5f) / n * size.width
         fun y(temp: Int): Float =
@@ -537,9 +538,9 @@ private fun WeekCard(forecast: Forecast, modifier: Modifier) {
             .padding(horizontal = 14.dp, vertical = 8.dp),
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
-            Txt("7-DAY OUTLOOK", slab(11.sp, MaterialTheme.colorScheme.onSurface, 2.6.sp), maxLines = 1)
+            Txt("7-DAY OUTLOOK", labelCaps(11.sp, MaterialTheme.colorScheme.onSurface, 2.6.sp), maxLines = 1)
             Spacer(Modifier.weight(1f))
-            Txt("$low C TO $high C", slab(11.sp, MaterialTheme.colorScheme.muted, 1.4.sp), maxLines = 1)
+            Txt("$low\u00B0C TO $high\u00B0C", labelCaps(11.sp, MaterialTheme.colorScheme.muted, 1.4.sp), maxLines = 1)
         }
         Spacer(Modifier.height(1.dp))
         Column(Modifier.fillMaxSize()) {
@@ -587,7 +588,7 @@ private fun DayRow(
             WeatherGlyph(day.code, 15.dp, if (isToday) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant)
             Spacer(Modifier.width(8.dp))
             Txt(
-                "${day.min} C",
+                "${day.min}\u00B0C",
                 cond(12.sp, MaterialTheme.colorScheme.muted, 0.5.sp),
                 Modifier.width(30.dp),
                 maxLines = 1,
@@ -598,13 +599,13 @@ private fun DayRow(
             }
             Txt(
                 precipitationText(day.snow, day.precip),
-                cond(11.sp, if (day.snow >= 0.05) Color(0xFFE3F2FF) else MaterialTheme.colorScheme.secondary, 0.4.sp),
+                cond(11.sp, if (day.snow >= 0.05) SkySnowTint else MaterialTheme.colorScheme.secondary, 0.4.sp),
                 Modifier.width(56.dp),
                 maxLines = 1,
                 align = TextAlign.End,
             )
             Txt(
-                "${day.max} C",
+                "${day.max}\u00B0C",
                 cond(13.sp, MaterialTheme.colorScheme.onSurface, 0.5.sp),
                 Modifier.width(34.dp),
                 maxLines = 1,
@@ -718,7 +719,8 @@ internal fun PlaceSearchDialog(store: SettingsStore, onDismiss: () -> Unit) {
     val placeField = rememberTextFieldState()
     var results by remember { mutableStateOf<List<WeatherRepository.Place>>(emptyList()) }
     var loading by remember { mutableStateOf(false) }
-    var note by remember { mutableStateOf<String?>(null) }
+    var noteRes by remember { mutableStateOf(0) }
+    var noteText by remember { mutableStateOf<String?>(null) }
     var focused by remember { mutableStateOf(false) }
     var searchToken by remember { mutableStateOf(0) }
     var searchJob by remember { mutableStateOf<kotlinx.coroutines.Job?>(null) }
@@ -742,39 +744,48 @@ internal fun PlaceSearchDialog(store: SettingsStore, onDismiss: () -> Unit) {
         searchJob?.cancel()
         searchJob = scope.launch {
             loading = true
-            note = null
+            noteRes = 0
+            noteText = null
             try {
                 com.aussie.tv.data.attempt {
-                    if (DebugSeed.weatherFailure) error("Location search is unavailable. Check your connection and try again.")
+                    if (DebugSeed.weatherFailure) error("weather_search_unavailable")
                     WeatherRepository.search(cityQuery(placeField.text.toString()))
                 }
                     .onSuccess {
                         if (token == searchToken) {
                             results = it
-                            if (it.isEmpty()) note = "No places match that name."
+                            if (it.isEmpty()) {
+                                noteRes = R.string.weather_no_places_match
+                                noteText = null
+                            }
                         }
                     }
-                    .onFailure { if (token == searchToken) note = it.message ?: "Location search failed." }
+                    .onFailure {
+                        if (token == searchToken) {
+                            noteText = it.message?.takeUnless { msg -> msg == "weather_search_unavailable" }
+                            noteRes = if (noteText == null) R.string.weather_location_search_failed else 0
+                        }
+                    }
             } finally {
                 if (token == searchToken) loading = false
             }
         }
     }
 
-    DialogFrame(onDismiss = onDismiss, width = 720.dp) {
-        Txt("CHANGE LOCATION", display(24.sp), maxLines = 1)
+    DialogFrame(onDismiss = onDismiss, width = 720.dp, topAligned = true) {
+        Txt(stringResource(R.string.weather_change_location_title), display(24.sp), maxLines = 1)
         Spacer(Modifier.height(12.dp))
         Row(verticalAlignment = Alignment.CenterVertically) {
             Box(
                 Modifier
                     .width(400.dp)
                     .height(46.dp)
-                    .border(1.dp, if (focused) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(Radii.sm))
+                    .border(if (focused) 2.dp else 1.dp, if (focused) MaterialTheme.colorScheme.focus else MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(Radii.sm))
                     .background(MaterialTheme.colorScheme.background.copy(alpha = 0.42f), RoundedCornerShape(Radii.sm))
                     .padding(horizontal = 14.dp),
                 contentAlignment = Alignment.CenterStart,
             ) {
-                if (placeField.text.isEmpty()) Txt("City name", body(13.sp, MaterialTheme.colorScheme.muted), maxLines = 1)
+                if (placeField.text.isEmpty()) Txt(stringResource(R.string.weather_city_name_hint), body(13.sp, MaterialTheme.colorScheme.muted), maxLines = 1)
                 BasicTextField(
                     state = placeField,
                     // DOWN leaves the field for Search: the field must not trap the remote (H57).
@@ -790,22 +801,30 @@ internal fun PlaceSearchDialog(store: SettingsStore, onDismiss: () -> Unit) {
                 )
             }
             Spacer(Modifier.width(12.dp))
-            PrimaryButton("Search", { runSearch() }, modifier = Modifier.focusRequester(downFocus), glyph = Glyph.Search)
+            PrimaryButton(stringResource(R.string.action_search), { runSearch() }, modifier = Modifier.focusRequester(downFocus), glyph = Glyph.Search)
         }
         Spacer(Modifier.height(14.dp))
         when {
-            loading -> Txt("Searching...", cond(12.sp, MaterialTheme.colorScheme.primary, 2.sp), maxLines = 1)
-            note != null -> Row(verticalAlignment = Alignment.CenterVertically) {
-                Txt(note ?: "", body(13.sp, MaterialTheme.colorScheme.error), Modifier.weight(1f), maxLines = 2)
+            loading -> Txt(stringResource(R.string.weather_searching), cond(12.sp, MaterialTheme.colorScheme.primary, 2.sp), maxLines = 1)
+            noteRes != 0 || noteText != null -> Row(verticalAlignment = Alignment.CenterVertically) {
+                Txt(noteText ?: stringResource(noteRes), body(13.sp, MaterialTheme.colorScheme.error), Modifier.weight(1f), maxLines = 2)
                 Spacer(Modifier.width(12.dp))
-                GhostButton("Try again", { runSearch() }, glyph = Glyph.Refresh)
+                GhostButton(stringResource(R.string.action_try_again), { runSearch() }, glyph = Glyph.Refresh)
             }
-            results.isEmpty() -> Txt("Enter a city name, then select Search.", body(13.sp, MaterialTheme.colorScheme.onSurfaceVariant), maxLines = 1)
-            else -> Column(Modifier.heightIn(max = 340.dp).verticalScroll(rememberScrollState())) {
+            results.isEmpty() -> Txt(stringResource(R.string.weather_search_prompt), body(13.sp, MaterialTheme.colorScheme.onSurfaceVariant), maxLines = 1)
+            else -> Column(
+                Modifier
+                    .heightIn(max = 340.dp)
+                    .verticalScroll(rememberScrollState())
+                    .padding(horizontal = Space.xs, vertical = Space.xxs),
+                verticalArrangement = Arrangement.spacedBy(Space.xxs),
+            ) {
                 results.take(6).forEach { place ->
                     Focusable(
                         modifier = Modifier.fillMaxWidth().height(58.dp),
                         shape = RoundedCornerShape(Radii.sm),
+                        focusBorder = MaterialTheme.colorScheme.focus,
+                        scaleTo = FocusScale.row,
                         onClick = {
                             store.update {
                                 it.copy(
@@ -825,7 +844,7 @@ internal fun PlaceSearchDialog(store: SettingsStore, onDismiss: () -> Unit) {
                             Spacer(Modifier.width(12.dp))
                             Column(Modifier.weight(1f)) {
                                 Txt(place.name, cond(15.sp, MaterialTheme.colorScheme.onSurface, 1.sp), maxLines = 1)
-                                Txt(place.region, slab(10.sp, MaterialTheme.colorScheme.onSurfaceVariant, 1.2.sp), maxLines = 1)
+                                Txt(place.region, labelCaps(10.sp, MaterialTheme.colorScheme.onSurfaceVariant, 1.2.sp), maxLines = 1)
                             }
                             Txt(
                                 String.format(java.util.Locale.US, "%.2f, %.2f", place.latitude, place.longitude),

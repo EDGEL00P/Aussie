@@ -1,16 +1,19 @@
 package com.aussie.tv.ui
 
-import androidx.annotation.StringRes
-import androidx.compose.ui.res.stringResource
+import android.annotation.SuppressLint
+import android.content.Context
+import android.graphics.Bitmap
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.annotation.StringRes
 import androidx.compose.animation.Crossfade
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.focusGroup
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -32,8 +35,11 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -43,99 +49,122 @@ import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.layout.ContentScale
-import androidx.compose.ui.res.painterResource
-import androidx.compose.ui.graphics.RectangleShape
-import androidx.compose.foundation.focusGroup
-import androidx.compose.ui.focus.FocusDirection
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.focusRestorer
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.RectangleShape
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
-import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.pluralStringResource
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.aussie.tv.BuildConfig
 import com.aussie.tv.R
 import com.aussie.tv.data.AccountCheck
 import com.aussie.tv.data.AppState
 import com.aussie.tv.data.AppUpdate
+import com.aussie.tv.data.BackupStore
+import com.aussie.tv.data.CrashNote
 import com.aussie.tv.data.EpgRepository
+import com.aussie.tv.data.ExternalPlayerBridge
 import com.aussie.tv.data.GuideHealth
 import com.aussie.tv.data.Health
 import com.aussie.tv.data.HomeRole
-import com.aussie.tv.data.IptvRepository
+import com.aussie.tv.data.HttpStatusException
+import com.aussie.tv.data.PrefBounds
 import com.aussie.tv.data.Prefs
 import com.aussie.tv.data.Profiles
 import com.aussie.tv.data.QrCode
+import com.aussie.tv.data.RdAuth
+import com.aussie.tv.data.RdCredentials
 import com.aussie.tv.data.RemoteHub
+import com.aussie.tv.data.RemoteRemapStore
+import com.aussie.tv.data.SelfUpdate
 import com.aussie.tv.data.SettingsStore
+import com.aussie.tv.data.Simkl
+import com.aussie.tv.data.SpeedTest
 import com.aussie.tv.data.TorBoxAuth
 import com.aussie.tv.data.TraktAuth
 import com.aussie.tv.data.UpdateInfo
 import com.aussie.tv.data.attempt
+import com.aussie.tv.screensaver.AussieDreamService
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.security.MessageDigest
+import java.util.Locale
+import java.util.concurrent.ConcurrentHashMap
 
-private enum class FieldEdit(val title: String, val hint: String) {
-    Playlist("PLAYLIST URL", "https://example.com/playlist.m3u"),
-    EpgUrls("XMLTV EPG URLS", "one URL per line, added to the playlist guide"),
-    Host("XTREAM SERVER", "http://panel.example.com:8080"),
-    User("XTREAM USERNAME", "username"),
-    Pass("XTREAM PASSWORD", "password"),
-    StalkerUrl("STALKER PORTAL", "http://portal.example.com/c"),
-    StalkerMac("STALKER MAC ADDRESS", "00:1A:79:00:00:00"),
-    RealDebrid("REAL-DEBRID KEY", "API key"),
-    TorBox("TORBOX KEY", "API key"),
-    Premiumize("PREMIUMIZE KEY", "API key from premiumize.me/account"),
-    OpenRouter("OPENROUTER API KEY", "sk-or-..."),
-    Gemini("GOOGLE GEMINI API KEY", "from Google AI Studio"),
-    FastCrw("FASTCRW API KEY", "crw_live_..."),
-    Rpdb("RPDB API KEY", "rating posters"),
-    TopPosters("TOP POSTERS API KEY", "TP-..."),
-    Mdblist("MDBLIST API KEY", "API key from mdblist.com"),
-    PublicMetaDb("PUBLICMETADB API KEY", "API key"),
-    Tmdb("TMDB API KEY (v3)", "TMDB API key"),
-    TmdbToken("TMDB READ ACCESS TOKEN", "TMDB read access token (v4)"),
-    Fanart("FANART.TV KEY", "personal API key"),
-    Tvdb("THETVDB KEY (v4)", "API key"),
-    TraktId("TRAKT CLIENT ID", "client ID"),
-    TraktSecret("TRAKT CLIENT SECRET", "client secret"),
-    TraktToken("TRAKT ACCESS TOKEN", "access token"),
-    SimklId("SIMKL CLIENT ID", "client ID from simkl.com/settings/developer"),
-    LlmUrl("LLM BASE URL", "https://openrouter.ai/api/v1"),
-    LlmKey("LLM API KEY", "sk-..."),
-    LlmModel("LLM MODEL", "openai/gpt-4o-mini"),
-    ScraperUrls("STREAM SOURCE TEMPLATES", "one per line, with {type} and {id}"),
-    ProwlarrUrl("PROWLARR URL", "http://prowlarr:9696"),
-    ProwlarrKey("PROWLARR API KEY", "API key"),
-    UpdateUrl("UPDATE FILE ADDRESS", "https://example.com/aussie/update.json"),
-    TubePoTokenUrl("YOUTUBE PO TOKEN PROVIDER (BGUTIL)", "http://192.168.x.x:4416"),
-    SkipTimeout("SKIP BUTTON DURATION", "seconds (2-30)"),
-    SeekStep("SEEK STEP", "seconds (2-60)"),
-    AutoplayDelay("AUTOPLAY COUNTDOWN", "seconds (3-20)"),
-    ScreensaverVideoUrl("SCREENSAVER VIDEO URL", "optional HLS or MP4 stream (blank = theme photos)"),
+private const val PAIR_POLL_BACKOFF_STEP_MS = 5_000L
+private const val PAIR_POLL_MAX_MS = 30_000L
+private const val PAIR_MIN_EXPIRES_S = 60
+private const val PAIR_MAX_EXPIRES_S = 3600
+private const val PAIR_MAX_CONSECUTIVE_ERRORS = 5
+private enum class FieldEdit(@StringRes val titleRes: Int, @StringRes val hintRes: Int) {
+    Playlist(R.string.settings_field_playlist_title, R.string.settings_field_playlist_hint),
+    EpgUrls(R.string.settings_field_epg_urls_title, R.string.settings_field_epg_urls_hint),
+    Host(R.string.settings_field_host_title, R.string.settings_field_host_hint),
+    User(R.string.settings_field_user_title, R.string.settings_field_user_hint),
+    Pass(R.string.settings_field_pass_title, R.string.settings_field_pass_hint),
+    StalkerUrl(R.string.settings_field_stalker_url_title, R.string.settings_field_stalker_url_hint),
+    StalkerMac(R.string.settings_field_stalker_mac_title, R.string.settings_field_stalker_mac_hint),
+    StalkerModel(R.string.settings_field_stalker_model_title, R.string.settings_field_stalker_model_hint),
+    RealDebrid(R.string.settings_field_real_debrid_title, R.string.settings_field_real_debrid_hint),
+    TorBox(R.string.settings_field_tor_box_title, R.string.settings_field_tor_box_hint),
+    Premiumize(R.string.settings_field_premiumize_title, R.string.settings_field_premiumize_hint),
+    OpenRouter(R.string.settings_field_open_router_title, R.string.settings_field_open_router_hint),
+    Gemini(R.string.settings_field_gemini_title, R.string.settings_field_gemini_hint),
+    FastCrw(R.string.settings_field_fast_crw_title, R.string.settings_field_fast_crw_hint),
+    Rpdb(R.string.settings_field_rpdb_title, R.string.settings_field_rpdb_hint),
+    TopPosters(R.string.settings_field_top_posters_title, R.string.settings_field_top_posters_hint),
+    Mdblist(R.string.settings_field_mdblist_title, R.string.settings_field_mdblist_hint),
+    PublicMetaDb(R.string.settings_field_public_meta_db_title, R.string.settings_field_public_meta_db_hint),
+    Tmdb(R.string.settings_field_tmdb_title, R.string.settings_field_tmdb_hint),
+    TmdbToken(R.string.settings_field_tmdb_token_title, R.string.settings_field_tmdb_token_hint),
+    Fanart(R.string.settings_field_fanart_title, R.string.settings_field_fanart_hint),
+    Tvdb(R.string.settings_field_tvdb_title, R.string.settings_field_tvdb_hint),
+    TraktId(R.string.settings_field_trakt_id_title, R.string.settings_field_trakt_id_hint),
+    TraktSecret(R.string.settings_field_trakt_secret_title, R.string.settings_field_trakt_secret_hint),
+    TraktToken(R.string.settings_field_trakt_token_title, R.string.settings_field_trakt_token_hint),
+    SimklId(R.string.settings_field_simkl_id_title, R.string.settings_field_simkl_id_hint),
+    LlmUrl(R.string.settings_field_llm_url_title, R.string.settings_field_llm_url_hint),
+    LlmKey(R.string.settings_field_llm_key_title, R.string.settings_field_llm_key_hint),
+    LlmModel(R.string.settings_field_llm_model_title, R.string.settings_field_llm_model_hint),
+    ScraperUrls(R.string.settings_field_scraper_urls_title, R.string.settings_field_scraper_urls_hint),
+    ProwlarrUrl(R.string.settings_field_prowlarr_url_title, R.string.settings_field_prowlarr_url_hint),
+    ProwlarrKey(R.string.settings_field_prowlarr_key_title, R.string.settings_field_prowlarr_key_hint),
+    UpdateUrl(R.string.settings_field_update_url_title, R.string.settings_field_update_url_hint),
+    TubePoTokenUrl(R.string.settings_field_tube_po_token_url_title, R.string.settings_field_tube_po_token_url_hint),
+    ScreensaverVideoUrl(R.string.settings_field_screensaver_video_url_title, R.string.settings_field_screensaver_video_url_hint),
 }
 
 /** The settings categories, in rail order. */
-private enum class Section(val title: String, @StringRes val titleRes: Int, val blurb: String, val glyph: Glyph) {
-    General("General", R.string.settings_general, "Home screen, setup, device.", Glyph.Home),
-    Profiles("Profiles", R.string.settings_profiles, "Favourites and reminders.", Glyph.Person),
-    LiveTv("Live TV", R.string.settings_livetv, "Channels, Xtream, the guide.", Glyph.Live),
-    Streaming("Streaming", R.string.settings_streaming, "Debrid services and sources.", Glyph.Cinema),
-    Accounts("Accounts", R.string.settings_accounts, "Trakt, artwork, metadata.", Glyph.Key),
-    Playback("Playback", R.string.settings_playback, "Skipping, resume, controls.", Glyph.Play),
-    Appearance("Appearance", R.string.settings_appearance, "Seasons, glass, screensaver.", Glyph.Palette),
-    Network("Network", R.string.settings_network, "Secure DNS, phone remote.", Glyph.Wifi),
+private enum class Section(@StringRes val titleRes: Int, @StringRes val blurbRes: Int, val glyph: Glyph) {
+    General(R.string.settings_general, R.string.settings_general_blurb, Glyph.Home),
+    Profiles(R.string.settings_profiles, R.string.settings_profiles_blurb, Glyph.Person),
+    LiveTv(R.string.settings_livetv, R.string.settings_livetv_blurb, Glyph.Live),
+    Streaming(R.string.settings_streaming, R.string.settings_streaming_blurb, Glyph.Cinema),
+    Accounts(R.string.settings_accounts, R.string.settings_accounts_blurb, Glyph.Key),
+    Playback(R.string.settings_playback, R.string.settings_playback_blurb, Glyph.Play),
+    Appearance(R.string.settings_appearance, R.string.settings_appearance_blurb, Glyph.Palette),
+    Network(R.string.settings_network, R.string.settings_network_blurb, Glyph.Wifi),
 }
 
+@SuppressLint("LocalContextGetResourceValueCall")
 @Composable
 fun OptionsScreen(
     state: AppState,
@@ -150,30 +179,84 @@ fun OptionsScreen(
     var note by remember { mutableStateOf<String?>(null) }
     var setupOpen by remember { mutableStateOf(false) }
     var remoteOn by remember { mutableStateOf(RemoteHub.running) }
+    var remoteBusy by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
+    val restoreFailedMsg = stringResource(R.string.settings_restore_failed)
+    val backupFailedMsg = stringResource(R.string.settings_backup_failed)
+    val torboxRejectedMsg = stringResource(R.string.settings_torbox_rejected)
+    val backupNoneFoundMsg = stringResource(R.string.settings_backup_none_found)
+    val traktNeedClientIdMsg = stringResource(R.string.settings_trakt_need_client_id)
+    val simklNeedClientIdMsg = stringResource(R.string.settings_simkl_need_client_id)
+    val traktCodeInvalidMsg = stringResource(R.string.settings_trakt_code_invalid)
+    val traktRejectedIdCheckMsg = stringResource(R.string.settings_trakt_rejected_id_check)
+    val simklRejectedMsg = stringResource(R.string.settings_simkl_rejected)
+    val pairStartFailedMsg = stringResource(R.string.settings_pair_start_failed)
+    val torboxNoResponseMsg = stringResource(R.string.settings_pair_no_response, "TorBox")
+    val realDebridNoResponseMsg = stringResource(R.string.settings_pair_no_response, "Real-Debrid")
+    val torboxLostMsg = stringResource(R.string.settings_pair_lost, "TorBox")
+    val realDebridLostMsg = stringResource(R.string.settings_pair_lost, "Real-Debrid")
+    val traktLostMsg = stringResource(R.string.settings_pair_lost, "Trakt")
+    val simklLostMsg = stringResource(R.string.settings_pair_lost, "Simkl")
+    val torboxConnectedMsg = stringResource(R.string.settings_pair_connected, "TorBox")
+    val realDebridConnectedMsg = stringResource(R.string.settings_pair_connected, "Real-Debrid")
+    val traktConnectedMsg = stringResource(R.string.settings_pair_connected_sync, "Trakt")
+    val simklConnectedMsg = stringResource(R.string.settings_pair_connected_sync, "Simkl")
+    val torboxExpiredMsg = stringResource(R.string.settings_pair_expired, "TorBox")
+    val realDebridExpiredMsg = stringResource(R.string.settings_pair_expired, "Real-Debrid")
+    val traktExpiredMsg = stringResource(R.string.settings_pair_expired, "Trakt")
+    val simklExpiredMsg = stringResource(R.string.settings_pair_expired, "Simkl")
+    val torboxDeclinedMsg = stringResource(R.string.settings_pair_declined, "TorBox")
+    val traktDeclinedMsg = stringResource(R.string.settings_pair_declined, "Trakt")
+    val simklDeclinedMsg = stringResource(R.string.settings_pair_declined, "Simkl")
+    val traktRejectedIdMsg = stringResource(R.string.settings_trakt_rejected_id)
+    val simklRejectedIdMsg = stringResource(R.string.settings_simkl_rejected_id)
+    val addEndpointFirstMsg = stringResource(R.string.settings_add_endpoint_first)
+    val homeNotSetMsg = stringResource(R.string.settings_home_not_set_msg)
+    val allowInstallMsg = stringResource(R.string.settings_allow_install_msg)
+    val noExternalPlayersMsg = stringResource(R.string.settings_no_external_players)
+    val homeHelpMsg = stringResource(R.string.settings_home_help)
     var profileEdit by remember { mutableStateOf<ProfileEdit?>(null) }
-    var profileTick by remember { mutableStateOf(0) }
+    var profileTick by remember { mutableIntStateOf(0) }
     var isHome by remember { mutableStateOf(HomeRole.isDefault(context)) }
-    var testingXtream by remember { mutableStateOf(false) }
+    val lifecycleOwner = LocalLifecycleOwner.current
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                isHome = HomeRole.isDefault(context)
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
     var installingUpdate by remember { mutableStateOf(false) }
-    var pairingJob by remember { mutableStateOf<kotlinx.coroutines.Job?>(null) }
+    var backupBusy by remember { mutableStateOf(false) }
+    var crashReportOpen by remember { mutableStateOf(false) }
+    var lastCrash by remember { mutableStateOf<String?>(null) }
+    var lastUpdateFail by remember { mutableStateOf<String?>(null) }
+    var pairingJob by remember { mutableStateOf<Job?>(null) }
     val railFocus = remember { Section.entries.associateWith { FocusRequester() } }
     // Bumped by "Check again": every live check below re-runs.
-    var checkTick by remember { mutableStateOf(0) }
+    var checkTick by remember { mutableIntStateOf(0) }
     var placeOpen by remember { mutableStateOf(false) }
-    var creditsOpen by remember { mutableStateOf(false) }
     var remoteMapperOpen by remember { mutableStateOf(false) }
     var modelChoices by remember { mutableStateOf<List<String>?>(null) }
     var loadingModels by remember { mutableStateOf(false) }
+    val remapRules by RemoteRemapStore.rules.collectAsState()
+
+    LaunchedEffect(Unit) {
+        withContext(Dispatchers.IO) {
+            RemoteRemapStore.ensureLoaded(context)
+            lastCrash = CrashNote.lastSummary(context)
+            lastUpdateFail = SelfUpdate.failedNote(context, BuildConfig.VERSION_CODE)
+        }
+    }
 
     // Three panes: the categories, the list, and a detail pane for the focused row.
     // Either side pane collapses, so the list can take the whole frame.
     var railOpen by rememberSaveable { mutableStateOf(true) }
     var detailOpen by rememberSaveable { mutableStateOf(true) }
     var rowDetail by remember { mutableStateOf<RowDetail?>(null) }
-    // UP from any row lands on the pane buttons, so both panes stay reachable.
-    val paneFocus = remember { FocusRequester() }
     val railWidth by animateDpAsState(if (railOpen) 180.dp else 0.dp, tween(180), label = "rail-width")
     val detailWidth by animateDpAsState(if (detailOpen) 224.dp else 0.dp, tween(180), label = "detail-width")
     // A new category starts with nothing chosen, so the pane shows what the category is for.
@@ -192,7 +275,7 @@ fun OptionsScreen(
     fun pickModel() {
         if (loadingModels) return
         if (prefs.llmEndpoint.isBlank()) {
-            note = "Add an endpoint, then choose a model."
+            note = addEndpointFirstMsg
             return
         }
         loadingModels = true
@@ -216,7 +299,26 @@ fun OptionsScreen(
 
     val homeRequest = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) {
         isHome = HomeRole.isDefault(context)
-        if (!isHome) note = "AUSSIE isn't your home screen yet. Choose it when Android asks."
+        if (!isHome) note = homeNotSetMsg
+    }
+
+    val backupPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri == null || backupBusy) return@rememberLauncherForActivityResult
+        backupBusy = true
+        scope.launch {
+            try {
+                attempt { BackupStore.restoreFromUri(context, uri, store) }
+                    .onSuccess { name ->
+                        state.reloadProfiles()
+                        profileTick++
+                        checkTick++
+                        note = context.resources.getString(R.string.settings_restore_done, name)
+                    }
+                    .onFailure { err -> note = err.message ?: restoreFailedMsg }
+            } finally {
+                backupBusy = false
+            }
+        }
     }
 
     if (setupOpen) {
@@ -233,6 +335,7 @@ fun OptionsScreen(
         FieldEdit.Pass -> prefs.xtreamPass
         FieldEdit.StalkerUrl -> prefs.stalkerUrl
         FieldEdit.StalkerMac -> prefs.stalkerMac
+        FieldEdit.StalkerModel -> prefs.stalkerModel
         FieldEdit.RealDebrid -> prefs.rdKey
         FieldEdit.TorBox -> prefs.tbKey
         FieldEdit.Premiumize -> prefs.pmKey
@@ -259,9 +362,6 @@ fun OptionsScreen(
         FieldEdit.ProwlarrKey -> prefs.prowlarrKey
         FieldEdit.UpdateUrl -> prefs.updateUrl
         FieldEdit.TubePoTokenUrl -> prefs.tubePoTokenUrl
-        FieldEdit.SkipTimeout -> prefs.skipButtonSec.toString()
-        FieldEdit.SeekStep -> prefs.seekStepSec.toString()
-        FieldEdit.AutoplayDelay -> prefs.autoplayCountdownSec.toString()
         FieldEdit.ScreensaverVideoUrl -> prefs.screensaverVideoUrl
     }
 
@@ -275,7 +375,20 @@ fun OptionsScreen(
                 FieldEdit.Pass -> current.copy(xtreamPass = value)
                 FieldEdit.StalkerUrl -> current.copy(stalkerUrl = value.trim())
                 FieldEdit.StalkerMac -> current.copy(stalkerMac = value.trim())
-                FieldEdit.RealDebrid -> current.copy(rdKey = value)
+                FieldEdit.StalkerModel -> current.copy(stalkerModel = value.trim())
+                FieldEdit.RealDebrid -> {
+                    val manualChange = value != current.rdKey
+                    if (manualChange) com.aussie.tv.data.DebridRepository.clearRdSession()
+                    current.copy(
+                        rdKey = value,
+                        // A hand-typed key replaces a paired sign-in entirely.
+                        rdClientId = if (manualChange) "" else current.rdClientId,
+                        rdClientSecret = if (manualChange) "" else current.rdClientSecret,
+                        rdRefreshToken = if (manualChange) "" else current.rdRefreshToken,
+                        rdTokenAt = if (manualChange) 0L else current.rdTokenAt,
+                        rdTokenIn = if (manualChange) 0L else current.rdTokenIn,
+                    )
+                }
                 FieldEdit.TorBox -> current.copy(tbKey = value)
                 FieldEdit.Premiumize -> current.copy(pmKey = value)
                 FieldEdit.OpenRouter -> current.copy(openRouterKey = value)
@@ -289,10 +402,21 @@ fun OptionsScreen(
                 FieldEdit.TmdbToken -> current.copy(tmdbToken = value)
                 FieldEdit.Fanart -> current.copy(fanartKey = value)
                 FieldEdit.Tvdb -> current.copy(tvdbKey = value)
-                FieldEdit.TraktId -> current.copy(traktClientId = value)
-                FieldEdit.SimklId -> current.copy(simklClientId = value, simklAccessToken = if (value == current.simklClientId) current.simklAccessToken else "", simklRefreshToken = if (value == current.simklClientId) current.simklRefreshToken else "")
+                FieldEdit.TraktId -> current.copy(
+                    traktClientId = value,
+                    traktAccessToken = if (value == current.traktClientId) current.traktAccessToken else "",
+                    traktRefreshToken = if (value == current.traktClientId) current.traktRefreshToken else "",
+                )
+                FieldEdit.SimklId -> current.copy(
+                    simklClientId = value,
+                    simklAccessToken = if (value == current.simklClientId) current.simklAccessToken else "",
+                    simklRefreshToken = if (value == current.simklClientId) current.simklRefreshToken else "",
+                )
                 FieldEdit.TraktSecret -> current.copy(traktClientSecret = value)
-                FieldEdit.TraktToken -> current.copy(traktAccessToken = value)
+                FieldEdit.TraktToken -> current.copy(
+                    traktAccessToken = value,
+                    traktRefreshToken = if (value == current.traktAccessToken) current.traktRefreshToken else "",
+                )
                 FieldEdit.LlmUrl -> current.copy(llmUrl = value)
                 FieldEdit.LlmKey -> current.copy(llmKey = value)
                 FieldEdit.LlmModel -> current.copy(llmModel = value)
@@ -301,15 +425,6 @@ fun OptionsScreen(
                 FieldEdit.ProwlarrKey -> current.copy(prowlarrKey = value)
                 FieldEdit.UpdateUrl -> current.copy(updateUrl = value.trim())
                 FieldEdit.TubePoTokenUrl -> current.copy(tubePoTokenUrl = value.trim())
-                FieldEdit.SkipTimeout -> current.copy(
-                    skipButtonSec = value.toIntOrNull()?.coerceIn(2, 30) ?: current.skipButtonSec,
-                )
-                FieldEdit.SeekStep -> current.copy(
-                    seekStepSec = value.toIntOrNull()?.coerceIn(2, 60) ?: current.seekStepSec,
-                )
-                FieldEdit.AutoplayDelay -> current.copy(
-                    autoplayCountdownSec = value.toIntOrNull()?.coerceIn(3, 20) ?: current.autoplayCountdownSec,
-                )
                 FieldEdit.ScreensaverVideoUrl -> current.copy(screensaverVideoUrl = value.trim())
             }
         }
@@ -319,22 +434,9 @@ fun OptionsScreen(
         val request = HomeRole.requestIntent(context)
         when {
             request != null -> runCatching { homeRequest.launch(request) }
-                .onFailure { if (!HomeRole.openSystemPicker(context)) note = HOME_HELP }
+                .onFailure { if (!HomeRole.openSystemPicker(context)) note = homeHelpMsg }
             HomeRole.isDefault(context) -> isHome = true
-            !HomeRole.openSystemPicker(context) -> note = HOME_HELP
-        }
-    }
-
-    fun testXtream() {
-        if (prefs.xtreamHost.isBlank() || prefs.xtreamUser.isBlank() || prefs.xtreamPass.isBlank()) {
-            note = "Enter the Xtream server, username and password."
-            return
-        }
-        testingXtream = true
-        scope.launch {
-            note = attempt { IptvRepository.testXtream(prefs) }
-                .getOrElse { "Can't reach the Xtream server. Check the server, username and password." }
-            testingXtream = false
+            !HomeRole.openSystemPicker(context) -> note = homeHelpMsg
         }
     }
 
@@ -344,15 +446,21 @@ fun OptionsScreen(
      */
     fun installUpdate(info: UpdateInfo) {
         if (installingUpdate) return
+        if (!AppUpdate.canInstall(context)) {
+            AppUpdate.message = allowInstallMsg
+            AppUpdate.askToAllowInstall(context)
+            return
+        }
         installingUpdate = true
         scope.launch {
+            val downloadingMsg = context.resources.getString(R.string.settings_downloading_update, info.name)
             try {
-                AppUpdate.message = "Downloading ${info.name}..."
+                AppUpdate.message = downloadingMsg
                 val file = attempt { AppUpdate.download(context, info) }.getOrElse {
-                    AppUpdate.message = it.message ?: "The download failed."
+                    AppUpdate.message = it.message ?: context.resources.getString(R.string.settings_download_failed)
                     return@launch
                 }
-                val problem = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                val problem = withContext(Dispatchers.IO) {
                     AppUpdate.problem(context, file, info)
                 }
                 if (problem != null) {
@@ -360,15 +468,13 @@ fun OptionsScreen(
                     AppUpdate.message = problem
                     return@launch
                 }
-                if (!AppUpdate.canInstall(context)) {
-                    AppUpdate.message = "Allow AUSSIE to install apps, then press Install again."
-                    AppUpdate.askToAllowInstall(context)
-                    return@launch
-                }
                 AppUpdate.message = null
                 runCatching { AppUpdate.install(context, file) }
-                    .onFailure { AppUpdate.message = "Android did not open the installer." }
+                    .onFailure { AppUpdate.message = context.resources.getString(R.string.settings_installer_not_opened) }
             } finally {
+                if (AppUpdate.message == downloadingMsg) {
+                    AppUpdate.message = null
+                }
                 installingUpdate = false
             }
         }
@@ -378,104 +484,226 @@ fun OptionsScreen(
         pairingJob?.cancel()
         pairingJob = scope.launch {
             val device = attempt { TorBoxAuth.start() }.getOrElse {
-                note = it.message ?: "TorBox isn't responding. Try again."
+                note = it.message ?: torboxNoResponseMsg
                 return@launch
             }
-            note = "On your phone, open ${device.friendlyUrl} and enter code ${device.userCode}"
-            repeat(device.expiresInSeconds / device.intervalSeconds.coerceAtLeast(1)) {
-                delay(device.intervalSeconds * 1000L)
-                val key = attempt { TorBoxAuth.poll(device.deviceCode) }.getOrNull()
+            note = context.resources.getString(R.string.settings_pair_phone_enter, device.friendlyUrl, device.userCode)
+            var intervalMs = device.intervalSeconds.coerceAtLeast(1) * 1000L
+            val deadline = System.currentTimeMillis() + device.expiresInSeconds.coerceIn(PAIR_MIN_EXPIRES_S, PAIR_MAX_EXPIRES_S) * 1000L
+            var consecutiveErrors = 0
+            while (System.currentTimeMillis() < deadline) {
+                delay(intervalMs)
+                val polled = attempt { TorBoxAuth.poll(device.deviceCode) }
+                polled.onFailure { err ->
+                    val status = err as? HttpStatusException
+                    val detail = status?.detail?.lowercase().orEmpty()
+                    if (status?.code == 429 || "slow_down" in detail) {
+                        intervalMs = (intervalMs + PAIR_POLL_BACKOFF_STEP_MS).coerceAtMost(PAIR_POLL_MAX_MS)
+                        status?.retryAfterMs?.let { delay(it) }
+                        return@onFailure
+                    }
+                    val isTerminal = status != null && (
+                        status.code in setOf(400, 401, 403, 404) ||
+                            "denied" in detail || "expired" in detail || "device_code_used" in detail
+                        )
+                    if (isTerminal) {
+                        note = when {
+                            "denied" in detail -> torboxDeclinedMsg
+                            "expired" in detail || "device_code_used" in detail -> torboxExpiredMsg
+                            else -> err.message ?: torboxRejectedMsg
+                        }
+                        return@launch
+                    }
+                    if (++consecutiveErrors >= PAIR_MAX_CONSECUTIVE_ERRORS) {
+                        note = torboxLostMsg
+                        return@launch
+                    }
+                }
+                if (polled.isSuccess) consecutiveErrors = 0
+                val key = polled.getOrNull()
                 if (key != null) {
                     store.update { it.copy(tbKey = key) }
-                    note = "TorBox connected."
+                    checkTick++
+                    note = torboxConnectedMsg
                     return@launch
                 }
             }
-            note = "TorBox code expired. Try again."
+            note = torboxExpiredMsg
+        }
+    }
+
+    /**
+     * Real-Debrid device pairing. The client credentials only exist once the
+     * code has been approved, so they are fetched lazily inside the poll loop.
+     */
+    fun connectRealDebrid() {
+        pairingJob?.cancel()
+        pairingJob = scope.launch {
+            val device = attempt { RdAuth.start() }.getOrElse {
+                note = it.message ?: realDebridNoResponseMsg
+                return@launch
+            }
+            note = context.resources.getString(R.string.settings_pair_phone_enter, device.verificationUrl, device.userCode)
+            var intervalMs = device.intervalSeconds.coerceAtLeast(1) * 1000L
+            val deadline = System.currentTimeMillis() + device.expiresInSeconds.coerceIn(PAIR_MIN_EXPIRES_S, PAIR_MAX_EXPIRES_S) * 1000L
+            var consecutiveErrors = 0
+            var creds: RdCredentials? = null
+            while (System.currentTimeMillis() < deadline) {
+                delay(intervalMs)
+                val polled = attempt {
+                    val known = creds ?: RdAuth.credentials(device.deviceCode).also { creds = it }
+                    RdAuth.poll(device.deviceCode, known)
+                }
+                polled.onFailure { err ->
+                    val status = err as? HttpStatusException
+                    val detail = status?.detail?.lowercase().orEmpty()
+                    if (status?.code == 429 || "slow_down" in detail) {
+                        intervalMs = (intervalMs + PAIR_POLL_BACKOFF_STEP_MS).coerceAtMost(PAIR_POLL_MAX_MS)
+                        status?.retryAfterMs?.let { delay(it) }
+                        return@onFailure
+                    }
+                    // Before approval there is nothing to poll with: the
+                    // credentials endpoint answers 403/404 until then.
+                    if ((status?.code == 403 || status?.code == 404) && creds == null) return@onFailure
+                    if (++consecutiveErrors >= PAIR_MAX_CONSECUTIVE_ERRORS) {
+                        note = realDebridLostMsg
+                        return@launch
+                    }
+                }
+                if (polled.isSuccess) consecutiveErrors = 0
+                val tokens = polled.getOrNull()
+                if (tokens != null) {
+                    val known = creds ?: continue
+                    com.aussie.tv.data.DebridRepository.clearRdSession()
+                    store.update {
+                        it.copy(
+                            rdKey = tokens.access,
+                            rdRefreshToken = tokens.refresh,
+                            rdClientId = known.clientId,
+                            rdClientSecret = known.clientSecret,
+                            rdTokenAt = System.currentTimeMillis(),
+                            rdTokenIn = tokens.expiresInSeconds,
+                        )
+                    }
+                    checkTick++
+                    note = realDebridConnectedMsg
+                    return@launch
+                }
+            }
+            note = realDebridExpiredMsg
         }
     }
 
     fun connectTrakt() {
         val cid = prefs.traktClientId
-        val secret = prefs.traktClientSecret
         if (cid.isBlank()) {
-            note = "Enter the Trakt client ID first."
+            note = traktNeedClientIdMsg
             return
         }
         pairingJob?.cancel()
         pairingJob = scope.launch {
             val device = attempt { TraktAuth.requestDeviceCode(cid) }.getOrElse {
-                note = if (AccountCheck.isRejected(it)) "Trakt rejected that client ID."
-                else it.message ?: "Pairing didn't start. Try again."
+                note = if (AccountCheck.isRejected(it)) traktRejectedIdMsg
+                else it.message ?: pairStartFailedMsg
                 return@launch
             }
-            note = "On your phone, open ${device.verificationUrl} and enter code ${device.userCode}"
-            repeat(device.expiresIn / device.interval.coerceAtLeast(1) + 1) {
-                delay(device.interval * 1000L)
-                val polled = attempt { TraktAuth.pollTokens(cid, secret, device.deviceCode) }
+            note = context.resources.getString(R.string.settings_pair_phone_enter, device.verificationUrl, device.userCode)
+            var intervalMs = device.interval.coerceAtLeast(1) * 1000L
+            val deadline = System.currentTimeMillis() + device.expiresIn.coerceIn(PAIR_MIN_EXPIRES_S, PAIR_MAX_EXPIRES_S) * 1000L
+            var consecutiveErrors = 0
+            while (System.currentTimeMillis() < deadline) {
+                delay(intervalMs)
+                val polled = attempt { TraktAuth.pollTokens(cid, device.deviceCode) }
                 polled.onFailure { err ->
-                    val code = (err as? com.aussie.tv.data.HttpStatusException)?.code
-                    if (code == 429) {
-                        // Trakt asks for a slower poll: wait as long as it says to.
-                        delay((err as? com.aussie.tv.data.HttpStatusException)?.retryAfterMs ?: (device.interval * 1000L))
+                    val httpErr = err as? HttpStatusException
+                    val code = httpErr?.code
+                    val detail = httpErr?.detail?.lowercase().orEmpty()
+                    if (code == 429 || "slow_down" in detail) {
+                        // Trakt asks for a slower poll: increase the interval persistently.
+                        intervalMs = (intervalMs + PAIR_POLL_BACKOFF_STEP_MS).coerceAtMost(PAIR_POLL_MAX_MS)
+                        httpErr?.retryAfterMs?.let { delay(it) }
+                        return@onFailure
                     }
                     if (code in setOf(401, 403, 404, 409, 410, 418)) {
                         note = when (code) {
-                            418 -> "Trakt sign-in was declined on your phone."
-                            410 -> "Trakt code expired. Try again."
-                            else -> "Trakt rejected the client ID or secret. Check both and try again."
+                            418 -> traktDeclinedMsg
+                            410 -> traktExpiredMsg
+                            404, 409 -> traktCodeInvalidMsg
+                            else -> traktRejectedIdCheckMsg
                         }
                         return@launch
                     }
+                    if (++consecutiveErrors >= PAIR_MAX_CONSECUTIVE_ERRORS) {
+                        note = traktLostMsg
+                        return@launch
+                    }
                 }
+                if (polled.isSuccess) consecutiveErrors = 0
                 val tokens = polled.getOrNull()
                 if (tokens != null) {
                     store.update { it.copy(traktAccessToken = tokens.access, traktRefreshToken = tokens.refresh, scrobbleEnabled = true) }
                     checkTick++
-                    note = "Trakt connected. Your viewing will sync."
+                    note = traktConnectedMsg
                     return@launch
                 }
             }
-            note = "Trakt code expired. Try again."
+            note = traktExpiredMsg
         }
     }
 
     fun connectSimkl() {
         val clientId = prefs.simklClientId
         if (clientId.isBlank()) {
-            note = "Add a Simkl client ID. Create one free at simkl.com/settings/developer."
+            note = simklNeedClientIdMsg
             return
         }
         pairingJob?.cancel()
         pairingJob = scope.launch {
-            val device = attempt { com.aussie.tv.data.Simkl.requestDeviceCode(clientId) }.getOrElse {
-                note = if (AccountCheck.isRejected(it)) "Simkl didn't accept that client ID. Use an AUTH V2 app."
-                else it.message ?: "Pairing didn't start. Try again."
+            val device = attempt { Simkl.requestDeviceCode(clientId) }.getOrElse {
+                note = if (AccountCheck.isRejected(it)) simklRejectedIdMsg
+                else it.message ?: pairStartFailedMsg
                 return@launch
             }
-            note = "On your phone, open ${device.verificationUrl} and approve code ${device.userCode}"
-            var interval = device.interval
-            val deadline = System.currentTimeMillis() + device.expiresIn * 1000L
+            note = context.resources.getString(R.string.settings_pair_phone_approve, device.verificationUrl, device.userCode)
+            var interval = device.interval.coerceIn(1, 30)
+            val deadline = System.currentTimeMillis() + device.expiresIn.coerceIn(PAIR_MIN_EXPIRES_S, PAIR_MAX_EXPIRES_S) * 1000L
+            var consecutiveErrors = 0
             while (System.currentTimeMillis() < deadline) {
                 delay(interval * 1000L)
                 val polled = attempt {
-                    com.aussie.tv.data.Simkl.pollTokens(clientId, device.deviceCode) { interval += 5 }
+                    Simkl.pollTokens(clientId, device.deviceCode) { interval = (interval + 5).coerceAtMost(30) }
                 }
                 polled.onFailure { err ->
-                    if (AccountCheck.isRejected(err)) {
-                        note = "Simkl rejected the client ID or code. Check it and try again."
+                    val httpErr = err as? HttpStatusException
+                    val detail = httpErr?.detail?.lowercase().orEmpty()
+                    if (httpErr?.code == 429 || "slow_down" in detail) {
+                        interval = (interval + 5).coerceAtMost(30)
+                        httpErr?.retryAfterMs?.let { delay(it) }
+                        return@onFailure
+                    }
+                    if (AccountCheck.isRejected(err) || "access_denied" in detail || "expired_token" in detail) {
+                        note = when {
+                            "access_denied" in detail -> simklDeclinedMsg
+                            "expired_token" in detail -> simklExpiredMsg
+                            else -> simklRejectedMsg
+                        }
+                        return@launch
+                    }
+                    if (++consecutiveErrors >= PAIR_MAX_CONSECUTIVE_ERRORS) {
+                        note = simklLostMsg
                         return@launch
                     }
                 }
+                if (polled.isSuccess) consecutiveErrors = 0
                 val tokens = polled.getOrNull()
                 if (tokens != null) {
                     store.update { it.copy(simklAccessToken = tokens.access, simklRefreshToken = tokens.refresh, scrobbleEnabled = true) }
                     checkTick++
-                    note = "Simkl connected. Your viewing will sync."
+                    note = simklConnectedMsg
                     return@launch
                 }
             }
-            note = "Simkl code expired. Try again."
+            note = simklExpiredMsg
         }
     }
 
@@ -492,8 +720,8 @@ fun OptionsScreen(
             ) {
                 Column(Modifier.fillMaxSize().padding(horizontal = 10.dp, vertical = 12.dp)) {
                     Txt(
-                        "SETTINGS",
-                        slab(11.sp, MaterialTheme.colorScheme.primary, 2.4.sp),
+                        stringResource(R.string.settings_screen_title),
+                        labelCaps(11.sp, MaterialTheme.colorScheme.primary, 2.4.sp),
                         Modifier.padding(start = 12.dp, bottom = 8.dp),
                         maxLines = 1,
                     )
@@ -512,7 +740,7 @@ fun OptionsScreen(
                                 }
                             }
                             .focusGroup(),
-                        verticalArrangement = Arrangement.spacedBy(2.dp),
+                        verticalArrangement = Arrangement.spacedBy(Space.xs),
                     ) {
                         Section.entries.forEachIndexed { index, item ->
                             RailItem(index + 1, item, item == section, railFocus.getValue(item)) {
@@ -553,12 +781,12 @@ fun OptionsScreen(
                     Column(Modifier.weight(1f)) {
                         Txt(stringResource(section.titleRes), cond(23.sp, MaterialTheme.colorScheme.onSurface, 1.2.sp), maxLines = 1)
                         Spacer(Modifier.height(1.dp))
-                        Txt(section.blurb, body(12.sp, MaterialTheme.colorScheme.muted), maxLines = 1)
+                        Txt(stringResource(section.blurbRes), body(12.sp, MaterialTheme.colorScheme.muted), maxLines = 1)
                     }
                     Spacer(Modifier.width(8.dp))
                     // Both side panes open and close from here, so the list can take the frame.
-                    PaneToggle(Glyph.Layers, railOpen, Modifier.focusRequester(paneFocus)) { railOpen = !railOpen }
-                    Spacer(Modifier.width(4.dp))
+                    PaneToggle(Glyph.Layers, railOpen) { railOpen = !railOpen }
+                    Spacer(Modifier.width(Space.xs))
                     PaneToggle(Glyph.Info, detailOpen) { detailOpen = !detailOpen }
                 }
                 Hairline(Modifier.padding(horizontal = 20.dp))
@@ -579,15 +807,16 @@ fun OptionsScreen(
                                 "TorBox".takeIf { prefs.tbKey.isNotBlank() },
                                 "Premiumize".takeIf { prefs.pmKey.isNotBlank() },
                             )
-                            GroupTitle("Overview")
+                            GroupTitle(stringResource(R.string.settings_overview))
                             val rd = rememberHealth("rd", prefs.rdKey, checkTick) { AccountCheck.realDebrid(prefs.rdKey) }
                             val tb = rememberHealth("tb", prefs.tbKey, checkTick) { AccountCheck.torBox(prefs.tbKey) }
                             val pm = rememberHealth("pm", prefs.pmKey, checkTick) { AccountCheck.premiumize(prefs.pmKey) }
                             val working = listOfNotNull(
-                                "Real-Debrid".takeIf { rd.state == Health.State.Ok || rd.state == Health.State.Warn },
-                                "TorBox".takeIf { tb.state == Health.State.Ok || tb.state == Health.State.Warn },
-                                "Premiumize".takeIf { pm.state == Health.State.Ok || pm.state == Health.State.Warn },
+                                "Real-Debrid".takeIf { rd.state == Health.State.Ok || (rd.state == Health.State.Warn && !rd.isTransientFailure) },
+                                "TorBox".takeIf { tb.state == Health.State.Ok || (tb.state == Health.State.Warn && !tb.isTransientFailure) },
+                                "Premiumize".takeIf { pm.state == Health.State.Ok || (pm.state == Health.State.Warn && !pm.isTransientFailure) },
                             )
+                            val debridUnreachable = listOf(rd, tb, pm).any { it.isTransientFailure }
                             val trakt = rememberHealth("trakt", prefs.traktClientId, prefs.traktAccessToken, checkTick) {
                                 AccountCheck.traktUser(prefs)
                             }
@@ -596,21 +825,21 @@ fun OptionsScreen(
                             Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                                 Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                                     OverviewTile(
-                                        "Live TV",
+                                        stringResource(R.string.settings_livetv),
                                         when {
-                                            !hasSource -> "Not configured"
-                                            state.iptv == null -> "Loading..."
-                                            else -> plural(state.iptv?.channels?.size ?: 0, "channel")
+                                            !hasSource -> stringResource(R.string.settings_not_configured)
+                                            state.iptv == null -> stringResource(R.string.settings_loading)
+                                            else -> pluralStringResource(R.plurals.settings_channel_count, state.iptv?.channels?.size ?: 0, state.iptv?.channels?.size ?: 0)
                                         },
                                         hasSource && state.iptv != null,
                                         Modifier.weight(1f),
                                     ) { jump(Section.LiveTv) }
                                     OverviewTile(
-                                        "Guide",
+                                        stringResource(R.string.settings_guide_label),
                                         when {
-                                            state.guideLoading -> "Loading..."
-                                            state.guide.isEmpty() -> "No listings yet"
-                                            else -> plural(state.guide.size, "channel")
+                                            state.guideLoading -> stringResource(R.string.settings_loading)
+                                            state.guide.isEmpty() -> stringResource(R.string.settings_no_listings_yet)
+                                            else -> pluralStringResource(R.plurals.settings_channel_count, state.guide.size, state.guide.size)
                                         },
                                         state.guide.isNotEmpty(),
                                         Modifier.weight(1f),
@@ -618,21 +847,22 @@ fun OptionsScreen(
                                 }
                                 Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                                     OverviewTile(
-                                        "Debrid",
+                                        stringResource(R.string.settings_debrid_label_short),
                                         when {
-                                            debrid.isEmpty() -> "Not connected"
+                                            debrid.isEmpty() -> stringResource(R.string.settings_not_connected)
                                             working.isNotEmpty() -> working.joinToString(" + ")
-                                            rd.state == Health.State.Checking || tb.state == Health.State.Checking -> "Checking..."
-                                            else -> "Key not accepted"
+                                            rd.state == Health.State.Checking || tb.state == Health.State.Checking || pm.state == Health.State.Checking -> stringResource(R.string.settings_checking)
+                                            debridUnreachable -> stringResource(R.string.settings_unreachable)
+                                            else -> stringResource(R.string.settings_key_not_accepted)
                                         },
                                         working.isNotEmpty(),
                                         Modifier.weight(1f),
                                     ) { jump(Section.Streaming) }
                                     OverviewTile(
-                                        "Trakt",
+                                        stringResource(R.string.settings_trakt_label),
                                         when (trakt.state) {
                                             Health.State.Ok -> trakt.summary.substringBefore(" \u00B7")
-                                            Health.State.Bad -> "Pair again"
+                                            Health.State.Bad -> stringResource(R.string.settings_pair_again_short)
                                             else -> trakt.summary
                                         },
                                         trakt.state == Health.State.Ok,
@@ -640,92 +870,157 @@ fun OptionsScreen(
                                     ) { jump(Section.Accounts) }
                                 }
                             }
-                            Card("Home screen") {
+                            Card(stringResource(R.string.settings_home_screen)) {
                                 ToggleRow(
-                                    "Categories dropdown",
-                                    "Adds a categories button to Home. It opens an On Demand collection in its full grid.",
+                                    stringResource(R.string.settings_categories_dropdown),
+                                    stringResource(R.string.settings_categories_dropdown_detail),
                                     prefs.homeCategories,
                                 ) { store.update { it.copy(homeCategories = !it.homeCategories) } }
+                                ToggleRow(
+                                    stringResource(R.string.settings_collections_title),
+                                    stringResource(R.string.settings_collections_detail),
+                                    prefs.collectionsEnabled,
+                                ) { store.update { it.copy(collectionsEnabled = !it.collectionsEnabled) } }
                                 if (isHome) {
                                     StatusRow(
-                                        "AUSSIE is your home screen",
-                                        "The Home button always opens AUSSIE.",
-                                        "Default",
+                                        stringResource(R.string.settings_aussie_is_home),
+                                        stringResource(R.string.settings_aussie_is_home_detail),
+                                        stringResource(R.string.settings_default_label),
                                         MaterialTheme.colorScheme.success,
                                     )
                                 } else {
                                     SettingRow(
-                                        "Make AUSSIE your home screen",
-                                        "Android will ask once. Choose AUSSIE.",
-                                        "Set default",
+                                        stringResource(R.string.settings_make_home),
+                                        stringResource(R.string.settings_make_home_detail),
+                                        stringResource(R.string.settings_set_default_action),
                                         onClick = ::makeHome,
                                     )
                                 }
                             }
-                            Card("Quick setup") {
+                            Card(stringResource(R.string.options_quick_setup_card)) {
                                 SettingRow(
-                                    "Set up from your phone",
-                                    "Add playlists and keys from your phone on the same Wi-Fi.",
+                                    stringResource(R.string.settings_setup_from_phone),
+                                    stringResource(R.string.settings_setup_from_phone_detail),
                                     null,
                                 ) { setupOpen = true }
-                                val remapCount = remember(remoteMapperOpen) {
-                                    com.aussie.tv.data.RemoteRemapStore.ensureLoaded(context).size
-                                }
+                                val remapCount = remapRules.size
                                 SettingRow(
                                     stringResource(R.string.remote_mapper_title),
-                                    "Map physical remote buttons to AUSSIE tabs, overlays, or apps (Tap / Double-tap / Hold).",
-                                    if (remapCount == 0) "Not set" else "$remapCount mapped",
+                                    stringResource(R.string.settings_remote_mapper_detail),
+                                    if (remapCount == 0) stringResource(R.string.settings_not_set) else stringResource(R.string.settings_mapped_count, remapCount),
                                 ) { remoteMapperOpen = true }
                             }
-                            Card("About") {
+                            Card(stringResource(R.string.settings_about)) {
                                 SettingRow(
-                                    "Weather location",
-                                    if (prefs.hasPlace) "Search for a city to change it."
-                                    else "Set automatically from this device and your internet connection.",
-                                    state.weather?.place ?: prefs.placeName.ifBlank { "Automatic" },
+                                    stringResource(R.string.settings_weather_location),
+                                    if (prefs.hasPlace) stringResource(R.string.settings_weather_location_change)
+                                    else stringResource(R.string.settings_weather_location_auto),
+                                    state.weather?.place ?: prefs.placeName.ifBlank { stringResource(R.string.settings_automatic) },
                                 ) { placeOpen = true }
                                 if (prefs.hasPlace) {
-                                    SettingRow("Use automatic location", "Find the city from this device and your internet connection.", null) {
+                                    SettingRow(stringResource(R.string.settings_use_auto_location), stringResource(R.string.settings_use_auto_location_detail), null) {
                                         store.update { it.copy(placeName = "", latitude = 0.0, longitude = 0.0) }
                                     }
                                 }
-                                val photoCount = remember { photoCredits(context).size }
-                                SettingRow(
-                                    "Photo credits",
-                                    "Every artwork author and licence is listed.",
-                                    "$photoCount photos",
-                                ) { creditsOpen = true }
-                                StatusRow("Version", null, "${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE})")
+                                StatusRow(stringResource(R.string.settings_version), null, "${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE})")
                                 val found = AppUpdate.available
                                 SettingRow(
-                                    "App updates",
-                                    AppUpdate.message ?: when {
-                                        prefs.updateUrl.isBlank() ->
-                                            "Set the address of the update file to check for a newer AUSSIE."
-                                        found != null -> "Version ${found.name} is ready to install."
-                                        else -> "Reads the update file you set below."
+                                    stringResource(R.string.settings_app_updates),
+                                    AppUpdate.message ?: lastUpdateFail ?: when {
+                                        found != null -> stringResource(R.string.settings_update_ready, found.name)
+                                        prefs.updateUrl.isBlank() -> stringResource(R.string.settings_update_checks_github)
+                                        else -> stringResource(R.string.settings_update_reads_file)
                                     },
                                     when {
-                                        AppUpdate.busy -> "Checking..."
-                                        found != null -> "Check again"
-                                        else -> "Check now"
+                                        AppUpdate.busy -> stringResource(R.string.settings_checking_action)
+                                        found != null -> stringResource(R.string.settings_check_again_action)
+                                        else -> stringResource(R.string.settings_check_now_action)
                                     },
-                                ) { scope.launch { AppUpdate.refresh(prefs.updateUrl) } }
+                                ) {
+                                    if (!installingUpdate) {
+                                        scope.launch {
+                                            withContext(Dispatchers.IO) { SelfUpdate.clear(context) }
+                                            lastUpdateFail = null
+                                            AppUpdate.refresh(prefs.updateUrl)
+                                        }
+                                    }
+                                }
                                 SettingRow(
-                                    "Update file address",
-                                    "The update.json address. Empty turns the check off.",
-                                    prefs.updateUrl.ifBlank { "Not set" },
+                                    stringResource(R.string.settings_update_file_address),
+                                    stringResource(R.string.settings_update_file_address_detail),
+                                    prefs.updateUrl.ifBlank { stringResource(R.string.settings_github_default) },
                                 ) { edit = FieldEdit.UpdateUrl }
                                 if (found != null) {
                                     SettingRow(
-                                        "Install ${found.name}",
+                                        stringResource(R.string.settings_install_version, found.name),
                                         found.notes.ifBlank {
-                                            "Downloads the APK, checks it, then opens the installer."
+                                            stringResource(R.string.settings_install_update_detail)
                                         },
-                                        "Install",
+                                        stringResource(R.string.settings_install_action),
                                     ) { installUpdate(found) }
                                 }
-                                StatusRow("Privacy", "Your keys and sign-ins stay private to this device.", null)
+                                SettingRow(
+                                    stringResource(R.string.settings_backup_title),
+                                    stringResource(R.string.settings_backup_detail),
+                                    if (backupBusy) stringResource(R.string.settings_working) else stringResource(R.string.settings_save_action),
+                                ) {
+                                    if (backupBusy) return@SettingRow
+                                    backupBusy = true
+                                    scope.launch {
+                                        try {
+                                            attempt { BackupStore.saveToDownloads(context, prefs) }
+                                                .onSuccess { res -> note = context.resources.getString(R.string.settings_backup_saved, res.fileName) }
+                                                .onFailure { err -> note = err.message ?: backupFailedMsg }
+                                        } finally {
+                                            backupBusy = false
+                                        }
+                                    }
+                                }
+                                SettingRow(
+                                    stringResource(R.string.settings_restore_title),
+                                    stringResource(R.string.settings_restore_detail),
+                                    if (backupBusy) stringResource(R.string.settings_working) else stringResource(R.string.settings_restore_action),
+                                ) {
+                                    if (backupBusy) return@SettingRow
+                                    backupBusy = true
+                                    scope.launch {
+                                        var openPicker = false
+                                        try {
+                                            attempt { BackupStore.restoreLatestFromDownloads(context, store) }
+                                                .onSuccess { name ->
+                                                    if (name != null) {
+                                                        state.reloadProfiles()
+                                                        profileTick++
+                                                        checkTick++
+                                                        note = context.resources.getString(R.string.settings_restore_done, name)
+                                                    } else {
+                                                        openPicker = true
+                                                    }
+                                                }
+                                                .onFailure { err -> note = err.message ?: restoreFailedMsg }
+                                        } finally {
+                                            backupBusy = false
+                                        }
+                                        if (openPicker) {
+                                            // On API 30+ after reinstall, MediaStore hides files from the previous install;
+                                            // fall back to Android's document picker so the viewer can grant read access.
+                                            val opened = runCatching {
+                                                backupPicker.launch(arrayOf("application/json", "text/plain", "*/*"))
+                                            }.isSuccess
+                                            if (!opened) {
+                                                note = backupNoneFoundMsg
+                                            }
+                                        }
+                                    }
+                                }
+                                if (lastCrash != null) {
+                                    SettingRow(
+                                        stringResource(R.string.settings_crash_title),
+                                        stringResource(R.string.settings_crash_detail),
+                                        "View",
+                                    ) { crashReportOpen = true }
+                                }
+                                StatusRow(stringResource(R.string.settings_privacy_title), stringResource(R.string.settings_privacy_detail), null)
                             }
                         }
 
@@ -742,28 +1037,28 @@ fun OptionsScreen(
                             }
                             val activeLabel = labelled.firstOrNull { it.first.id == state.profile.id }?.second
                                 ?: state.profile.name.uppercase()
-                            GroupTitle("Who's watching?")
+                            GroupTitle(stringResource(R.string.settings_whos_watching))
                             SegmentBar(labelled.map { it.second }, activeLabel) { label ->
                                 labelled.firstOrNull { it.second == label }?.first?.let { state.switchProfile(it.id) }
                             }
                             Card(null) {
                                 StatusRow(
                                     state.profile.name,
-                                    "${plural(state.favouriteChannels.size, "favourite channel")} - " +
-                                        plural(reminderCount, "reminder"),
-                                    "Active",
+                                    "${pluralStringResource(R.plurals.settings_favourite_channel_count, state.favouriteChannels.size, state.favouriteChannels.size)} - " +
+                                        pluralStringResource(R.plurals.settings_reminder_count, reminderCount, reminderCount),
+                                    stringResource(R.string.settings_active_profile),
                                     MaterialTheme.colorScheme.success,
                                 )
                             }
-                            Card("Manage") {
-                                SettingRow("Add a profile", null, null) { profileEdit = ProfileEdit.Add }
-                                SettingRow("Rename this profile", null, state.profile.name) {
+                            Card(stringResource(R.string.settings_manage_profiles)) {
+                                SettingRow(stringResource(R.string.settings_add_profile), null, null) { profileEdit = ProfileEdit.Add }
+                                SettingRow(stringResource(R.string.settings_rename_profile), null, state.profile.name) {
                                     profileEdit = ProfileEdit.Rename
                                 }
                                 if (state.profile.id != Profiles.MAIN) {
                                     SettingRow(
-                                        "Remove this profile",
-                                        "Deletes its favourites, watch history and reminders.",
+                                        stringResource(R.string.settings_remove_profile),
+                                        stringResource(R.string.settings_remove_profile_detail),
                                         null,
                                         danger = true,
                                     ) {
@@ -773,8 +1068,8 @@ fun OptionsScreen(
                                     }
                                 }
                                 SettingRow(
-                                    "Import from another AUSSIE device",
-                                    "Turn on its phone remote, then enter its address and PIN.",
+                                    stringResource(R.string.settings_import_profile_title),
+                                    stringResource(R.string.settings_import_profile_detail),
                                     null,
                                 ) { profileEdit = ProfileEdit.Pull }
                             }
@@ -784,84 +1079,94 @@ fun OptionsScreen(
                             val xtream = rememberHealth("xtream", prefs.xtreamHost, prefs.xtreamUser, prefs.xtreamPass, checkTick) {
                                 AccountCheck.xtream(prefs)
                             }
-                            Card("Playlist") {
+                            Card(stringResource(R.string.settings_playlist)) {
                                 SettingRow(
-                                    "Playlist URL",
+                                    stringResource(R.string.settings_playlist_url),
                                     when {
-                                        prefs.m3uUrl.isBlank() -> "The M3U address from your provider."
-                                        state.iptv == null -> "Loading playlist..."
-                                        else -> "Loaded ${plural(state.iptv?.channels?.size ?: 0, "channel")}."
+                                        prefs.m3uUrl.isBlank() -> stringResource(R.string.settings_playlist_url_detail)
+                                        state.iptv == null -> stringResource(R.string.settings_loading_playlist)
+                                        else -> pluralStringResource(R.plurals.settings_playlist_loaded_channels, state.iptv?.channels?.size ?: 0, state.iptv?.channels?.size ?: 0)
                                     },
                                     show(prefs.m3uUrl),
                                 ) { edit = FieldEdit.Playlist }
                                 SettingRow(
-                                    "Additional guide sources",
-                                    "Extra XMLTV guides, merged with the playlist guide.",
+                                    stringResource(R.string.settings_additional_guides),
+                                    stringResource(R.string.settings_additional_guides_detail),
                                     count(prefs.epgUrls),
                                 ) { edit = FieldEdit.EpgUrls }
                             }
-                            Card("Xtream Codes") {
-                                SettingRow("Server", "Your provider's address, including the port.", show(prefs.xtreamHost)) { edit = FieldEdit.Host }
-                                SettingRow("Username", null, show(prefs.xtreamUser)) { edit = FieldEdit.User }
-                                SettingRow("Password", null, mask(prefs.xtreamPass)) { edit = FieldEdit.Pass }
-                                SettingRow("Account", "Signs in with the details above. Select to check again.", null, health = xtream) {
+                            Card(stringResource(R.string.settings_xtream_codes)) {
+                                SettingRow(stringResource(R.string.settings_server), stringResource(R.string.settings_server_detail), show(prefs.xtreamHost)) { edit = FieldEdit.Host }
+                                SettingRow(stringResource(R.string.settings_username), null, show(prefs.xtreamUser)) { edit = FieldEdit.User }
+                                SettingRow(stringResource(R.string.settings_xtream_password), null, mask(prefs.xtreamPass)) { edit = FieldEdit.Pass }
+                                SettingRow(
+                                    stringResource(R.string.settings_xtream_account),
+                                    stringResource(R.string.settings_xtream_account_detail),
+                                    null,
+                                    health = xtream,
+                                    action = stringResource(R.string.options_action_check_again),
+                                ) {
                                     checkTick++
                                 }
                             }
-                            Card("Stalker portal") {
+                            Card(stringResource(R.string.settings_stalker_portal)) {
                                 SettingRow(
-                                    "Portal address",
-                                    "The address your provider gave, with the MAC address below.",
+                                    stringResource(R.string.settings_stalker_portal_address),
+                                    stringResource(R.string.settings_stalker_portal_address_detail),
                                     show(prefs.stalkerUrl),
                                 ) { edit = FieldEdit.StalkerUrl }
                                 SettingRow(
-                                    "MAC address",
-                                    "The MAC the provider tied to your box. A portal wins over the sources above.",
-                                    show(prefs.stalkerMac),
+                                    stringResource(R.string.settings_stalker_mac),
+                                    stringResource(R.string.settings_stalker_mac_detail),
+                                    mask(prefs.stalkerMac),
                                 ) { edit = FieldEdit.StalkerMac }
+                                SettingRow(
+                                    stringResource(R.string.settings_stalker_model_title),
+                                    stringResource(R.string.settings_stalker_model_detail),
+                                    prefs.stalkerModel.ifBlank { "MAG250" },
+                                ) { edit = FieldEdit.StalkerModel }
                             }
-                            Card("Status") {
-                                StatusRow("Source", null, state.iptv?.sourceLabel ?: "Not loaded")
+                            Card(stringResource(R.string.settings_status_title)) {
+                                StatusRow(stringResource(R.string.settings_source_label), null, state.iptv?.sourceLabel ?: stringResource(R.string.settings_not_loaded))
                                 StatusRow(
-                                    "Channels",
+                                    stringResource(R.string.settings_channels_label),
                                     state.iptv?.let {
                                         listOfNotNull(
-                                            it.hiddenChannels.takeIf { n -> n > 0 }?.let { n -> "$n from other regions hidden" },
-                                            it.unresolvedChannels.takeIf { n -> n > 0 }?.let { n -> "$n with no region" },
+                                            it.hiddenChannels.takeIf { n -> n > 0 }?.let { n -> stringResource(R.string.settings_channels_hidden_other_regions, n) },
+                                            it.unresolvedChannels.takeIf { n -> n > 0 }?.let { n -> stringResource(R.string.settings_channels_no_region, n) },
                                         ).joinToString(" - ").ifBlank { null }
                                     },
-                                    state.iptv?.let { "${it.channels.size} live - ${it.movies.size} films" } ?: "Not loaded",
+                                    state.iptv?.let { stringResource(R.string.settings_channels_live_films, it.channels.size, it.movies.size) } ?: stringResource(R.string.settings_not_loaded),
                                 )
                                 StatusRow(
-                                    "Programme guide",
+                                    stringResource(R.string.settings_programme_guide),
                                     state.epgSources.joinToString(", ").ifBlank { null },
                                     when {
-                                        state.guideLoading -> "Loading..."
+                                        state.guideLoading -> stringResource(R.string.settings_loading)
                                         state.guide.isEmpty() -> "No listings yet"
-                                        else -> plural(state.guide.size, "channel")
+                                        else -> pluralStringResource(R.plurals.settings_channel_count, state.guide.size, state.guide.size)
                                     },
                                 )
                                 val health = state.epgHealth
                                 StatusRow(
-                                    "Guide health",
+                                    stringResource(R.string.settings_guide_health),
                                     when {
-                                        health == null -> "Shown after the next guide load."
+                                        health == null -> stringResource(R.string.settings_guide_health_pending)
                                         else -> guideGaps(health)
                                     },
-                                    health?.let(::guideCoverage),
+                                    health?.let { guideCoverage(it) },
                                     health = health?.takeIf { it.dropped }?.let {
                                         Health.warn(
-                                            "Limit reached: " + thousands(EpgRepository.MAX_LOADED_PROGRAMMES) +
-                                                " programmes loaded, so some channels have no listings.",
+                                            stringResource(R.string.settings_epg_limit_reached, thousands(EpgRepository.MAX_LOADED_PROGRAMMES)),
                                         )
                                     },
                                 )
                                 StatusRow(
-                                    "Matched automatically",
+                                    stringResource(R.string.settings_matched_automatically),
                                     null,
-                                    plural(state.epgMatches.count { it.autoApply && it.type != "id" }, "channel"),
+                                    pluralStringResource(R.plurals.settings_channel_count, state.epgMatches.count { it.autoApply && it.type != "id" }, state.epgMatches.count { it.autoApply && it.type != "id" }),
                                 )
-                                StatusRow("Sports events", null, "${state.sportsEvents.size} found")
+                                StatusRow(stringResource(R.string.settings_sports_events), null, stringResource(R.string.settings_sports_events_found, state.sportsEvents.size))
                             }
                         }
 
@@ -872,57 +1177,60 @@ fun OptionsScreen(
                             val prowlarr = rememberHealth("prowlarr", prefs.prowlarrUrl, prefs.prowlarrKey, checkTick) {
                                 AccountCheck.prowlarr(prefs.prowlarrUrl, prefs.prowlarrKey)
                             }
-val pm = rememberHealth("pm", prefs.pmKey, checkTick) { AccountCheck.premiumize(prefs.pmKey) }
-                            Card("Debrid") {
-                                SettingRow("Real-Debrid", "API key from real-debrid.com/apitoken", null, health = rd) {
+                            val pm = rememberHealth("pm", prefs.pmKey, checkTick) { AccountCheck.premiumize(prefs.pmKey) }
+                            Card(stringResource(R.string.settings_debrid_title)) {
+                                SettingRow(stringResource(R.string.settings_realdebrid_label), stringResource(R.string.settings_realdebrid_detail), null, health = rd) {
                                     edit = FieldEdit.RealDebrid
                                 }
-                                SettingRow("TorBox", "API key from torbox.app/settings, or pair below.", null, health = tb) {
+                                SettingRow(stringResource(R.string.settings_torbox_label), stringResource(R.string.settings_torbox_detail), null, health = tb) {
                                     edit = FieldEdit.TorBox
                                 }
-SettingRow("Premiumize", "API key from premiumize.me/account.", null, health = pm) {
-    edit = FieldEdit.Premiumize
-}
-                                if (prefs.tbKey.isBlank()) {
-                                    SettingRow("Pair TorBox", "Get a code to enter on your phone.", null, onClick = ::connectTorBox)
+                                SettingRow(stringResource(R.string.settings_premiumize_label), stringResource(R.string.settings_premiumize_detail), null, health = pm) {
+                                    edit = FieldEdit.Premiumize
                                 }
-                                StatusRow("Cloud library", "Everything saved to your debrid accounts.", plural(state.debrid.size, "title"))
+                                if (prefs.rdKey.isBlank() && prefs.rdRefreshToken.isBlank()) {
+                                    SettingRow(stringResource(R.string.settings_pair_realdebrid), stringResource(R.string.settings_pair_code_detail), null, onClick = ::connectRealDebrid)
+                                }
+                                if (prefs.tbKey.isBlank()) {
+                                    SettingRow(stringResource(R.string.settings_pair_torbox), stringResource(R.string.settings_pair_code_detail), null, onClick = ::connectTorBox)
+                                }
+                                StatusRow(stringResource(R.string.settings_cloud_library), stringResource(R.string.settings_cloud_library_detail), pluralStringResource(R.plurals.settings_title_count, state.debrid.size, state.debrid.size))
                             }
-                            Card("Sources") {
+                            Card(stringResource(R.string.settings_sources_title)) {
                                 SettingRow(
-                                    "Stream add-ons",
-                                    "Torrentio or AIOStreams manifest URLs, one per line.",
+                                    stringResource(R.string.settings_stream_addons),
+                                    stringResource(R.string.settings_stream_addons_detail),
                                     null,
                                     health = scrapers,
                                 ) { edit = FieldEdit.ScraperUrls }
-                                SettingRow("Prowlarr server", show(prefs.prowlarrUrl).takeIf { prefs.prowlarrUrl.isNotBlank() }, null, health = prowlarr) {
+                                SettingRow(stringResource(R.string.settings_prowlarr_server), show(prefs.prowlarrUrl).takeIf { prefs.prowlarrUrl.isNotBlank() }, null, health = prowlarr) {
                                     edit = FieldEdit.ProwlarrUrl
                                 }
-                                SettingRow("Prowlarr API key", "Found under Settings > General in Prowlarr.", mask(prefs.prowlarrKey)) {
+                                SettingRow(stringResource(R.string.settings_prowlarr_key), stringResource(R.string.settings_prowlarr_key_detail), mask(prefs.prowlarrKey)) {
                                     edit = FieldEdit.ProwlarrKey
                                 }
                             }
-                            Card("More integrations") {
+                            Card(stringResource(R.string.settings_more_integrations)) {
                                 val tp = rememberHealth("topposters", prefs.topPostersKey, checkTick) { AccountCheck.topPosters(prefs.topPostersKey) }
                                 val rp = rememberHealth("rpdb", prefs.rpdbKey, checkTick) { AccountCheck.rpdb(prefs.rpdbKey) }
                                 val ml = rememberHealth("mdblist", prefs.mdblistKey, checkTick) { AccountCheck.mdblist(prefs.mdblistKey) }
                                 val fc = rememberHealth("fastcrw", prefs.fastCrwKey, checkTick) { AccountCheck.fastCrw(prefs.fastCrwKey) }
                                 val pd = rememberHealth("publicmetadb", prefs.publicMetaDbKey, checkTick) { AccountCheck.publicMetaDb(prefs.publicMetaDbKey) }
-                                SettingRow("fastCRW", "Web results behind the AI answer in search.", null, health = fc) { edit = FieldEdit.FastCrw }
-                                SettingRow("RPDB", "Rating posters on every title card.", null, health = rp) { edit = FieldEdit.Rpdb }
-                                SettingRow("TOP Posters", "Rating posters. Chosen ahead of RPDB when both keys are saved.", null, health = tp) {
+                                SettingRow(stringResource(R.string.settings_fastcrw_label), stringResource(R.string.settings_fastcrw_detail), null, health = fc) { edit = FieldEdit.FastCrw }
+                                SettingRow(stringResource(R.string.settings_rpdb_label), stringResource(R.string.settings_rpdb_detail), null, health = rp) { edit = FieldEdit.Rpdb }
+                                SettingRow(stringResource(R.string.settings_top_posters_label), stringResource(R.string.settings_top_posters_detail), null, health = tp) {
                                     edit = FieldEdit.TopPosters
                                 }
-                                SettingRow("MDBList", "Adds its Trending and Most Popular charts to On Demand.", null, health = ml) {
+                                SettingRow(stringResource(R.string.settings_mdblist_label), stringResource(R.string.settings_mdblist_detail), null, health = ml) {
                                     edit = FieldEdit.Mdblist
                                 }
-                                SettingRow("PublicMetaDB", "Community intro and credits times for the player.", null, health = pd) {
+                                SettingRow(stringResource(R.string.settings_publicmetadb_label), stringResource(R.string.settings_publicmetadb_detail), null, health = pd) {
                                     edit = FieldEdit.PublicMetaDb
                                 }
                                 StatusRow(
-                                    "AI answer",
+                                    stringResource(R.string.options_ai_answer),
                                     null,
-                                    if (prefs.llmEndpoint.isBlank() || prefs.llmSecret.isBlank()) "Needs an endpoint and a key under Accounts" else "On in search",
+                                    if (prefs.llmEndpoint.isBlank() || prefs.llmSecret.isBlank()) stringResource(R.string.settings_ai_answer_needs_setup) else stringResource(R.string.settings_ai_answer_on),
                                 )
                             }
                         }
@@ -941,300 +1249,352 @@ SettingRow("Premiumize", "API key from premiumize.me/account.", null, health = p
                             val llm = rememberHealth("llm", prefs.llmEndpoint, prefs.llmSecret, prefs.llmModel, checkTick) {
                                 AccountCheck.llm(prefs.llmEndpoint, prefs.llmSecret, prefs.llmModel)
                             }
-                            Card("Trakt") {
-                                SettingRow("Client ID", "Create an app at trakt.tv/oauth/applications", null, health = client) {
+                            Card(stringResource(R.string.settings_trakt_title)) {
+                                SettingRow(stringResource(R.string.settings_client_id), stringResource(R.string.settings_trakt_client_id_detail), null, health = client) {
                                     edit = FieldEdit.TraktId
                                 }
-                                SettingRow("Client secret", null, mask(prefs.traktClientSecret)) { edit = FieldEdit.TraktSecret }
+                                SettingRow(stringResource(R.string.settings_client_secret), null, mask(prefs.traktClientSecret)) { edit = FieldEdit.TraktSecret }
                                 SettingRow(
-                                    "Signed in as",
-                                    if (user.state == Health.State.Ok) "Select to pair again." else "Select to pair with a code on your phone.",
+                                    stringResource(R.string.settings_signed_in_as),
+                                    if (user.state == Health.State.Ok) stringResource(R.string.settings_pair_again_detail) else stringResource(R.string.settings_pair_code_detail_action),
                                     null,
                                     health = user,
+                                    action = stringResource(R.string.options_action_pair_code),
                                     onClick = ::connectTrakt,
                                 )
-                                SettingRow("Access token", "Enter a token instead of pairing.", mask(prefs.traktAccessToken)) {
+                                SettingRow(stringResource(R.string.settings_access_token), stringResource(R.string.settings_access_token_detail), mask(prefs.traktAccessToken)) {
                                     edit = FieldEdit.TraktToken
                                 }
                             }
-                            Card("Simkl") {
-                                SettingRow("Client ID", "Create an AUTH V2 app at simkl.com/settings/developer", show(prefs.simklClientId)) {
+                            Card(stringResource(R.string.settings_simkl_title)) {
+                                SettingRow(stringResource(R.string.settings_client_id), stringResource(R.string.settings_simkl_client_id_detail), show(prefs.simklClientId)) {
                                     edit = FieldEdit.SimklId
                                 }
                                 SettingRow(
-                                    "Signed in as",
-                                    if (simkl.state == Health.State.Ok) "Select to pair again." else "Select to pair with a code on your phone.",
+                                    stringResource(R.string.settings_signed_in_as),
+                                    if (simkl.state == Health.State.Ok) stringResource(R.string.settings_pair_again_detail) else stringResource(R.string.settings_pair_code_detail_action),
                                     null,
                                     health = simkl,
+                                    action = stringResource(R.string.options_action_pair_code),
                                     onClick = ::connectSimkl,
                                 )
                             }
-                            Card("Artwork and metadata") {
-                                SettingRow("TMDB API key", "From themoviedb.org/settings/api", null, health = tmdb) {
+                            Card(stringResource(R.string.settings_artwork_metadata)) {
+                                SettingRow(stringResource(R.string.settings_tmdb_key), stringResource(R.string.settings_tmdb_key_detail), null, health = tmdb) {
                                     edit = FieldEdit.Tmdb
                                 }
-                                SettingRow("TMDB read access token", "Used instead of the API key when both are set.", null, health = tmdbToken) {
+                                SettingRow(stringResource(R.string.settings_tmdb_token), stringResource(R.string.settings_tmdb_token_detail), null, health = tmdbToken) {
                                     edit = FieldEdit.TmdbToken
                                 }
-                                SettingRow("fanart.tv", "Personal key from fanart.tv/get-an-api-key", null, health = fanart) {
+                                SettingRow(stringResource(R.string.settings_fanart_label), stringResource(R.string.settings_fanart_detail), null, health = fanart) {
                                     edit = FieldEdit.Fanart
                                 }
-                                SettingRow("TheTVDB", "v4 API key from thetvdb.com/api-information", null, health = tvdb) {
+                                SettingRow(stringResource(R.string.settings_tvdb_label), stringResource(R.string.settings_tvdb_detail), null, health = tvdb) {
                                     edit = FieldEdit.Tvdb
                                 }
                             }
-                            Card("AI assistant") {
-                                SettingRow("Endpoint", "Any OpenAI-compatible service, such as OpenRouter.", show(prefs.llmUrl)) {
+                            Card(stringResource(R.string.settings_ai_assistant)) {
+                                SettingRow(stringResource(R.string.settings_endpoint), stringResource(R.string.settings_endpoint_detail), show(prefs.llmUrl)) {
                                     edit = FieldEdit.LlmUrl
                                 }
-                                SettingRow("API key", null, mask(prefs.llmKey)) { edit = FieldEdit.LlmKey }
-                                SettingRow("OpenRouter key", "Stands in when the endpoint and key above are blank.", null, health = or) { edit = FieldEdit.OpenRouter }
-                                SettingRow("Gemini key", "Stands in the same way, through its OpenAI-compatible endpoint.", null, health = gm) { edit = FieldEdit.Gemini }
+                                SettingRow(stringResource(R.string.settings_api_key), null, mask(prefs.llmKey)) { edit = FieldEdit.LlmKey }
+                                SettingRow(stringResource(R.string.settings_openrouter_key_label), stringResource(R.string.settings_openrouter_key_detail), null, health = or) { edit = FieldEdit.OpenRouter }
+                                SettingRow(stringResource(R.string.settings_gemini_key_label), stringResource(R.string.settings_gemini_key_detail), null, health = gm) { edit = FieldEdit.Gemini }
                                 SettingRow(
-                                    "Model",
-                                    if (loadingModels) "Loading models..." else "Choose from this service's models.",
+                                    stringResource(R.string.settings_model),
+                                    if (loadingModels) stringResource(R.string.settings_loading_models) else stringResource(R.string.settings_choose_model_detail),
                                     show(prefs.llmModel),
                                     onClick = ::pickModel,
                                 )
-                                StatusRow("Connection", null, null, health = llm)
+                                StatusRow(stringResource(R.string.settings_connection), null, null, health = llm)
                             }
                         }
 
                         Section.Playback -> {
-                            Card("Skip behaviour") {
-                                ToggleRow("Skip intros automatically", null, prefs.autoSkipIntro) {
+                            Card(stringResource(R.string.settings_skip_behaviour)) {
+                                ToggleRow(stringResource(R.string.settings_skip_intro_auto), null, prefs.autoSkipIntro) {
                                     store.update { it.copy(autoSkipIntro = !it.autoSkipIntro) }
                                 }
-                                ToggleRow("Skip credits automatically", null, prefs.autoSkipOutro) {
+                                ToggleRow(stringResource(R.string.settings_skip_credits_auto), null, prefs.autoSkipOutro) {
                                     store.update { it.copy(autoSkipOutro = !it.autoSkipOutro) }
                                 }
-                                ToggleRow("AniSkip lookups", "Finds intro and credits times for anime.", prefs.aniskipEnabled) {
+                                ToggleRow(stringResource(R.string.settings_aniskip), stringResource(R.string.settings_aniskip_detail), prefs.aniskipEnabled) {
                                     store.update { it.copy(aniskipEnabled = !it.aniskipEnabled) }
                                 }
                                 StepperRow(
-                                    "Skip button time",
-                                    "How long the skip button stays on screen.",
+                                    stringResource(R.string.settings_skip_button_time),
+                                    stringResource(R.string.settings_skip_button_time_detail),
                                     prefs.skipButtonSec,
-                                    2..30,
+                                    PrefBounds.SKIP_SEC,
                                 ) { v -> store.update { it.copy(skipButtonSec = v) } }
                             }
-                            Card("Continue watching") {
-                                ToggleRow("Resume where you left off", null, prefs.resumeEnabled) {
+                            Card(stringResource(R.string.settings_continue_watching)) {
+                                ToggleRow(stringResource(R.string.settings_resume_title), null, prefs.resumeEnabled) {
                                     store.update { it.copy(resumeEnabled = !it.resumeEnabled) }
                                 }
-                                ToggleRow("Autoplay next episode", null, prefs.autoplayNext) {
+                                ToggleRow(stringResource(R.string.settings_autoplay_next), null, prefs.autoplayNext) {
                                     store.update { it.copy(autoplayNext = !it.autoplayNext) }
                                 }
                                 StepperRow(
-                                    "Autoplay countdown",
-                                    "Time before the next episode starts.",
+                                    stringResource(R.string.settings_autoplay_countdown),
+                                    stringResource(R.string.settings_autoplay_countdown_detail),
                                     prefs.autoplayCountdownSec,
-                                    3..20,
+                                    PrefBounds.AUTOPLAY_SEC,
                                 ) { v -> store.update { it.copy(autoplayCountdownSec = v) } }
-                                ToggleRow("Sync what you watch", "Shares your progress with Trakt and Simkl once paired.", prefs.scrobbleEnabled) {
+                                ToggleRow(stringResource(R.string.settings_scrobble_title), stringResource(R.string.settings_scrobble_detail), prefs.scrobbleEnabled) {
                                     store.update { it.copy(scrobbleEnabled = !it.scrobbleEnabled) }
                                 }
                                 ToggleRow(
-                                    "Publish to Android TV Watch Next",
-                                    "Syncs in-progress movies and episodes to the system Watch Next channel.",
+                                    stringResource(R.string.settings_publish_watch_next),
+                                    stringResource(R.string.settings_publish_watch_next_detail),
                                     prefs.watchNext,
                                 ) {
                                     store.update { it.copy(watchNext = !it.watchNext) }
                                 }
                             }
-                            Card("Connections") {
+                            Card(stringResource(R.string.settings_connections_title)) {
+                                val autoLabel = stringResource(R.string.settings_stream_limit_auto)
                                 StepperRow(
-                                    "Streams at once",
-                                    "Streams your provider allows. Auto uses the count the account reports. Multiview needs 2 or more.",
+                                    stringResource(R.string.settings_stream_limit_title),
+                                    stringResource(R.string.settings_stream_limit_detail),
                                     prefs.streamLimit,
-                                    0..4,
-                                    format = { v -> if (v == 0) "Auto" else "$v" },
+                                    PrefBounds.STREAM_LIMIT,
+                                    format = { v -> if (v == 0) autoLabel else "$v" },
                                 ) { v -> store.update { it.copy(streamLimit = v) } }
                             }
-                            Card("Live sports") {
+                            Card(stringResource(R.string.settings_live_sports_title)) {
                                 ToggleRow(
-                                    "Live scorebug",
-                                    "Shows the score and clock over live matches and on channel cards.",
+                                    stringResource(R.string.settings_live_scorebug_title),
+                                    stringResource(R.string.settings_live_scorebug_detail),
                                     prefs.scorebug,
                                 ) {
                                     store.update { it.copy(scorebug = !it.scorebug) }
                                 }
+                                ToggleRow(
+                                    stringResource(R.string.settings_spoiler_title),
+                                    stringResource(R.string.settings_spoiler_detail),
+                                    prefs.spoilerFree,
+                                ) {
+                                    store.update { it.copy(spoilerFree = !it.spoilerFree) }
+                                }
                             }
-                            Card("Controls") {
+                            Card(stringResource(R.string.settings_subtitles)) {
+                                ToggleRow(
+                                    stringResource(R.string.settings_subtitles_title),
+                                    stringResource(R.string.settings_subtitles_detail),
+                                    prefs.subtitlesByDefault,
+                                ) {
+                                    store.update { it.copy(subtitlesByDefault = !it.subtitlesByDefault) }
+                                }
+                            }
+                            Card(stringResource(R.string.settings_controls)) {
                                 StepperRow(
-                                    "Seek step",
-                                    "How far left and right jump during playback.",
+                                    stringResource(R.string.settings_seek_step),
+                                    stringResource(R.string.settings_seek_step_detail),
                                     prefs.seekStepSec,
-                                    2..60,
+                                    PrefBounds.SEEK_SEC,
                                 ) { v -> store.update { it.copy(seekStepSec = v) } }
+                            }
+                            Card(stringResource(R.string.settings_display_audio)) {
+                                ToggleRow(
+                                    stringResource(R.string.settings_match_rate_title),
+                                    stringResource(R.string.settings_match_rate_detail),
+                                    prefs.matchFrameRate,
+                                ) { store.update { it.copy(matchFrameRate = !it.matchFrameRate) } }
+                                if (prefs.matchFrameRate) {
+                                    ToggleRow(
+                                        stringResource(R.string.settings_match_rate_5060_title),
+                                        stringResource(R.string.settings_match_rate_5060_detail),
+                                        prefs.matchFrameRateOnly5060,
+                                    ) { store.update { it.copy(matchFrameRateOnly5060 = !it.matchFrameRateOnly5060) } }
+                                }
+                                ToggleRow(
+                                    stringResource(R.string.settings_hdmi_passthrough_title),
+                                    stringResource(R.string.settings_hdmi_passthrough_detail),
+                                    prefs.hdmiPassthrough,
+                                ) { store.update { it.copy(hdmiPassthrough = !it.hdmiPassthrough) } }
+                                var playerApps by remember { mutableStateOf<List<ExternalPlayerBridge.AppOption>>(emptyList()) }
+                                var playerAppsLoaded by remember { mutableStateOf(false) }
+                                LaunchedEffect(Unit) {
+                                    playerApps = withContext(Dispatchers.IO) {
+                                        ExternalPlayerBridge.installedPlayers(context)
+                                    }
+                                    playerAppsLoaded = true
+                                }
+                                val currentExtLabel = playerApps.firstOrNull { it.packageName == prefs.externalPlayerPkg }?.label
+                                    ?: when {
+                                        prefs.externalPlayerPkg.isBlank() -> stringResource(R.string.settings_external_player_builtin)
+                                        playerAppsLoaded -> stringResource(R.string.settings_external_player_missing, prefs.externalPlayerPkg)
+                                        else -> prefs.externalPlayerPkg
+                                    }
+                                SettingRow(
+                                    stringResource(R.string.settings_external_player_title),
+                                    stringResource(R.string.settings_external_player_detail),
+                                    currentExtLabel,
+                                ) {
+                                    if (!playerAppsLoaded) return@SettingRow
+                                    if (playerApps.isEmpty() && prefs.externalPlayerPkg.isBlank()) {
+                                        note = noExternalPlayersMsg
+                                        return@SettingRow
+                                    }
+                                    val choices = listOf("") + playerApps.map { it.packageName }
+                                    val idx = choices.indexOf(prefs.externalPlayerPkg).let { if (it < 0) 0 else (it + 1) % choices.size }
+                                    store.update { it.copy(externalPlayerPkg = choices[idx]) }
+                                }
                             }
                         }
 
                         Section.Appearance -> {
-                            val active = Presets.resolve(prefs.theme)
-                            val seasonSelection = when {
-                                prefs.theme == Presets.AUTO -> "AUTO"
-                                active.kind == PresetKind.SEASON -> active.label.uppercase()
-                                else -> ""
-                            }
-                            val holidaySelection = if (active.kind == PresetKind.HOLIDAY) active.label.uppercase() else ""
-                            // HolidayIcons uses the On Demand shelf keys for two of the holidays.
-                            fun iconFor(p: ThemePreset) = HolidayIcons.forKey(
-                                when (p) {
-                                    ThemePreset.LabourDay -> "labour"
-                                    ThemePreset.KingsBirthday -> "kings"
-                                    else -> p.key
-                                }
-                            )
-                            val holidayIcons = Presets.holidays.mapNotNull { p -> iconFor(p)?.let { p.label.uppercase() to it } }.toMap()
-                            // Three chips per row fits cleanly inside the middle pane with both side panes open (V4).
-                            val holidayRows = Presets.holidays.chunked(3)
-
-                            fun setPreset(label: String) {
-                                val chosen = if (label == "AUTO") {
-                                    Presets.AUTO
-                                } else {
-                                    ThemePreset.entries.firstOrNull { it.label.uppercase() == label }?.key ?: Presets.AUTO
-                                }
-                                store.update { it.copy(theme = chosen) }
-                            }
-
-                            // The chosen theme's own photograph, so the theme is picked
-                            // on the art rather than on a word.
-                            Card(null) {
-                                Row(
-                                    Modifier.fillMaxWidth().padding(12.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                ) {
-                                    Box(
-                                        Modifier
-                                            .width(196.dp)
-                                            .height(110.dp)
-                                            .clip(CardShape)
-                                            .border(1.dp, MaterialTheme.colorScheme.outlineVariant, CardShape),
-                                    ) {
-                                        Image(
-                                            painter = painterResource(active.art),
-                                            contentDescription = null,
-                                            modifier = Modifier.fillMaxSize(),
-                                            contentScale = ContentScale.Crop,
-                                        )
-                                    }
-                                    Spacer(Modifier.width(16.dp))
-                                    Column(Modifier.weight(1f)) {
-                                        Txt("CURRENT THEME", cond(11.sp, MaterialTheme.colorScheme.muted, 2.2.sp), maxLines = 1)
-                                        Spacer(Modifier.height(4.dp))
-                                        Txt(active.label, display(20.sp), maxLines = 1)
-                                        Spacer(Modifier.height(3.dp))
-                                        Txt(active.scene, body(14.sp, MaterialTheme.colorScheme.onSurfaceVariant), maxLines = 2)
-                                        Spacer(Modifier.height(5.dp))
-                                        Txt(
-                                            if (prefs.theme == Presets.AUTO) {
-                                                "Picked from the calendar"
-                                            } else {
-                                                "Picked by hand"
-                                            },
-                                            cond(12.sp, MaterialTheme.colorScheme.muted, 1.6.sp),
-                                            maxLines = 1,
-                                        )
-                                    }
-                                }
-                            }
-                            GroupTitle("Surf season")
-                            SegmentBar(listOf("AUTO") + Presets.seasons.map { it.label.uppercase() }, seasonSelection) {
-                                setPreset(it)
-                            }
-                            GroupTitle("Queensland holiday")
-                            holidayRows.forEachIndexed { index, row ->
-                                if (index > 0) Spacer(Modifier.height(10.dp))
-                                SegmentBar(
-                                    row.map { it.label.uppercase() },
-                                    holidaySelection,
-                                    icons = holidayIcons,
-                                ) { setPreset(it) }
-                            }
-                            GroupTitle("Wallpaper")
                             ToggleRow(
-                                "Sofadrop backdrops",
-                                "Rotates movie and TV stills from Sofadrop over the theme photograph while that app is installed.",
-                                prefs.sofaBackdrop,
-                            ) {
-                                store.update { it.copy(sofaBackdrop = !it.sofaBackdrop) }
-                            }
-                            GroupTitle("Glass & feedback")
-                            val glassSelected = GlassStyle.fromKey(prefs.glassStyle).label
-                            SegmentBar(
-                                GlassStyle.entries.map { it.label },
-                                glassSelected,
-                            ) { pick ->
-                                val chosen = GlassStyle.entries.firstOrNull { it.label == pick } ?: GlassStyle.Frosted
-                                store.update { it.copy(glassStyle = chosen.key) }
-                            }
-                            Spacer(Modifier.height(10.dp))
-                            ToggleRow(
-                                "UI click sounds",
-                                "Plays soft navigation ticks and selection clicks on remote presses.",
+                                stringResource(R.string.settings_ui_clicks),
+                                stringResource(R.string.settings_ui_clicks_detail),
                                 prefs.uiClicks,
                             ) {
                                 store.update { it.copy(uiClicks = !it.uiClicks) }
                             }
-                            Card("Ambient screensaver") {
+                            Card(stringResource(R.string.settings_ambient_screensaver)) {
                                 SettingRow(
                                     stringResource(R.string.screensaver_start),
-                                    "Shows clock, local weather, active playback and rotating theme scenes with OLED drift.",
-                                    "Launch",
+                                    stringResource(R.string.settings_screensaver_start_detail),
+                                    stringResource(R.string.settings_launch_action),
                                 ) { onStartScreensaver() }
                                 SettingRow(
                                     stringResource(R.string.screensaver_system),
-                                    "Select AUSSIE Ambient as your Android TV system screensaver.",
-                                    "Open",
-                                ) { com.aussie.tv.screensaver.AussieDreamService.openDreamSettings(context) }
+                                    stringResource(R.string.settings_screensaver_system_detail),
+                                    stringResource(R.string.settings_open_action),
+                                ) { AussieDreamService.openDreamSettings(context) }
                                 SettingRow(
-                                    "Video backdrop URL",
-                                    "Optional slow-motion MP4/HLS video stream for the screensaver (blank = seasonal photos).",
-                                    prefs.screensaverVideoUrl.ifBlank { "Theme photos" },
+                                    stringResource(R.string.settings_video_backdrop_url),
+                                    stringResource(R.string.settings_video_backdrop_detail),
+                                    prefs.screensaverVideoUrl.ifBlank { stringResource(R.string.settings_aussie_photo) },
                                 ) { edit = FieldEdit.ScreensaverVideoUrl }
                             }
-                            GroupTitle("Clock")
+                            GroupTitle(stringResource(R.string.settings_clock_title))
+                            val clock24Label = stringResource(R.string.settings_clock_24)
+                            val clock12Label = stringResource(R.string.settings_clock_12)
                             SegmentBar(
-                                listOf("24 HOUR", "12 HOUR"),
-                                if (prefs.clock24) "24 HOUR" else "12 HOUR",
+                                listOf(clock24Label, clock12Label),
+                                if (prefs.clock24) clock24Label else clock12Label,
                             ) { pick ->
-                                store.update { it.copy(clock24 = pick == "24 HOUR") }
+                                store.update { it.copy(clock24 = pick == clock24Label) }
                             }
                         }
 
                         Section.Network -> {
-                            Card("Privacy") {
+                            Card(stringResource(R.string.settings_privacy_card)) {
                                 ToggleRow(
-                                    "Secure DNS",
-                                    "Looks up addresses over HTTPS to keep them private.",
+                                    stringResource(R.string.settings_secure_dns),
+                                    stringResource(R.string.settings_secure_dns_detail),
                                     prefs.secureDns,
                                 ) { store.update { it.copy(secureDns = !it.secureDns) } }
                             }
-                            Card("YouTube") {
+                            Card(stringResource(R.string.tube_po_title)) {
                                 SettingRow(
-                                    "PO token provider",
-                                    "Optional local/external token endpoint for YouTube playback (blank = off).",
-                                    prefs.tubePoTokenUrl.ifBlank { "Not set" },
+                                    stringResource(R.string.tube_po_label),
+                                    stringResource(R.string.tube_po_description),
+                                    prefs.tubePoTokenUrl.ifBlank { stringResource(R.string.tube_not_set) },
                                 ) { edit = FieldEdit.TubePoTokenUrl }
                             }
-                            Card("Phone remote") {
+                            Card(stringResource(R.string.settings_phone_remote_title)) {
+                                val remoteStartFailed = stringResource(R.string.settings_remote_start_failed)
                                 ToggleRow(
-                                    "Phone remote",
-                                    if (remoteOn) "On - PIN ${RemoteHub.pin}" else "Control AUSSIE from a phone on the same Wi-Fi.",
+                                    stringResource(R.string.settings_phone_remote_title),
+                                    if (remoteOn) stringResource(R.string.settings_phone_remote_on, RemoteHub.pin) else stringResource(R.string.settings_phone_remote_detail),
                                     remoteOn,
                                 ) {
-                                    remoteOn = if (remoteOn) {
-                                        RemoteHub.stop()
-                                        false
+                                    if (remoteBusy) return@ToggleRow
+                                    if (remoteOn) {
+                                        remoteOn = false
+                                        remoteBusy = true
+                                        scope.launch {
+                                            try {
+                                                withContext(NonCancellable + Dispatchers.IO) {
+                                                    runCatching { RemoteHub.stop() }
+                                                }
+                                            } finally {
+                                                remoteBusy = false
+                                            }
+                                        }
                                     } else {
-                                        val started = runCatching { RemoteHub.start(context) }.getOrDefault(false)
-                                        if (!started) note = "The phone remote couldn't start. Try again."
-                                        started
+                                        remoteBusy = true
+                                        scope.launch {
+                                            try {
+                                                val started = withContext(Dispatchers.IO) {
+                                                    runCatching { RemoteHub.start(context) }.getOrDefault(false)
+                                                }
+                                                remoteOn = started
+                                                if (!started) note = remoteStartFailed
+                                            } finally {
+                                                remoteBusy = false
+                                            }
+                                        }
                                     }
                                 }
                                 if (remoteOn) RemotePanel()
+                            }
+                            Card(stringResource(R.string.settings_diagnostics_title)) {
+                                val noDataMessage = stringResource(R.string.network_speed_no_data)
+                                val testingText = stringResource(R.string.network_speed_testing)
+                                val failedText = stringResource(R.string.network_speed_failed)
+                                val failedNote = stringResource(R.string.network_speed_failed_note)
+                                val liveFormat = stringResource(R.string.network_speed_live_format)
+                                val resultFormat = stringResource(R.string.network_speed_result_format)
+                                val networkScope = rememberCoroutineScope()
+                                var speedRunning by remember { mutableStateOf(false) }
+                                var speedLabel by remember { mutableStateOf<String?>(null) }
+                                var speedJob by remember { mutableStateOf<Job?>(null) }
+                                // Leaving Network cancels the diagnostic streams immediately so they cannot
+                                // overlap or surface stale errors on another category.
+                                DisposableEffect(Unit) {
+                                    onDispose {
+                                        speedJob?.cancel()
+                                        speedJob = null
+                                    }
+                                }
+                                SettingRow(
+                                    stringResource(R.string.network_speed_title),
+                                    stringResource(R.string.network_speed_detail),
+                                    when {
+                                        speedRunning -> speedLabel ?: testingText
+                                        speedLabel != null -> speedLabel
+                                        else -> stringResource(R.string.network_speed_run)
+                                    },
+                                ) {
+                                    if (!speedRunning) {
+                                        speedRunning = true
+                                        speedLabel = testingText
+                                        speedJob = networkScope.launch {
+                                            try {
+                                                attempt {
+                                                    SpeedTest.run { liveMbps ->
+                                                        networkScope.launch {
+                                                            if (speedRunning) {
+                                                                speedLabel = String.format(Locale.US, liveFormat, liveMbps)
+                                                            }
+                                                        }
+                                                    }
+                                                }.onSuccess { res ->
+                                                    speedLabel = String.format(
+                                                        Locale.US,
+                                                        resultFormat,
+                                                        res.mbps,
+                                                        res.megabytes,
+                                                    )
+                                                }.onFailure { err ->
+                                                    speedLabel = failedText
+                                                    note = if (err is SpeedTest.NoData) {
+                                                        noDataMessage
+                                                    } else {
+                                                        err.message ?: failedNote
+                                                    }
+                                                }
+                                            } finally {
+                                                speedRunning = false
+                                                speedJob = null
+                                            }
+                                        }
+                                    }
+                                }
                             }
                         }
                     }
@@ -1254,7 +1614,6 @@ SettingRow("Premiumize", "API key from premiumize.me/account.", null, health = p
                         shape = RoundedCornerShape(Radii.xl),
                         fallbackFill = MaterialTheme.colorScheme.background.copy(alpha = 0.58f),
                         borderColor = MaterialTheme.colorScheme.outlineVariant,
-                        elevated = false,
                     ),
             ) { DetailPane(rowDetail, section) }
         }
@@ -1262,8 +1621,8 @@ SettingRow("Premiumize", "API key from premiumize.me/account.", null, health = p
 
     edit?.let { field ->
         TextInputDialog(
-            title = field.title,
-            hint = field.hint,
+            title = stringResource(field.titleRes),
+            hint = stringResource(field.hintRes),
             initial = current(field),
             onDismiss = { edit = null },
             multiline = field == FieldEdit.EpgUrls || field == FieldEdit.ScraperUrls,
@@ -1276,13 +1635,13 @@ SettingRow("Premiumize", "API key from premiumize.me/account.", null, health = p
     profileEdit?.let { kind ->
         TextInputDialog(
             title = when (kind) {
-                ProfileEdit.Add -> "NEW PROFILE"
-                ProfileEdit.Rename -> "RENAME PROFILE"
-                ProfileEdit.Pull -> "IMPORT PROFILES"
+                ProfileEdit.Add -> stringResource(R.string.settings_new_profile_title)
+                ProfileEdit.Rename -> stringResource(R.string.settings_rename_profile_title)
+                ProfileEdit.Pull -> stringResource(R.string.settings_import_profiles_title)
             },
             hint = when (kind) {
-                ProfileEdit.Pull -> "Device address and PIN, e.g. 192.168.8.50 4821 (phone remote on)"
-                else -> "Name"
+                ProfileEdit.Pull -> stringResource(R.string.settings_import_profiles_hint)
+                else -> stringResource(R.string.settings_profile_name_hint)
             },
             initial = if (kind == ProfileEdit.Rename) state.profile.name else "",
             onDismiss = { profileEdit = null },
@@ -1316,9 +1675,6 @@ SettingRow("Premiumize", "API key from premiumize.me/account.", null, health = p
         PlaceSearchDialog(store, onDismiss = { placeOpen = false })
     }
 
-    if (creditsOpen) {
-        CreditsDialog(onDismiss = { creditsOpen = false })
-    }
 
     if (remoteMapperOpen) {
         RemoteMapperDialog(
@@ -1329,7 +1685,7 @@ SettingRow("Premiumize", "API key from premiumize.me/account.", null, health = p
 
     modelChoices?.let { list ->
         ChoiceDialog(
-            title = "CHOOSE A MODEL",
+            title = stringResource(R.string.options_choose_model),
             options = list,
             selected = prefs.llmModel,
             onDismiss = { modelChoices = null },
@@ -1339,8 +1695,21 @@ SettingRow("Premiumize", "API key from premiumize.me/account.", null, health = p
         }
     }
 
+    val crashReport = lastCrash
+    if (crashReportOpen && crashReport != null) {
+        CrashReportDialog(
+            report = crashReport,
+            onClear = {
+                CrashNote.clear(context)
+                lastCrash = null
+                crashReportOpen = false
+            },
+            onDismiss = { crashReportOpen = false },
+        )
+    }
+
     note?.let { message ->
-        MessageDialog("Settings", message, "Close", {
+        MessageDialog(stringResource(R.string.settings_dialog_title), message, stringResource(R.string.settings_close_action), {
             pairingJob?.cancel()
             pairingJob = null
             note = null
@@ -1348,31 +1717,71 @@ SettingRow("Premiumize", "API key from premiumize.me/account.", null, health = p
     }
 }
 
-private const val HOME_HELP =
-    "Android couldn't open the home screen picker. Go to Settings > Apps > Default apps > Home app and choose AUSSIE."
+@Composable
+private fun CrashReportDialog(
+    report: String,
+    onClear: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val closeFocus = remember { FocusRequester() }
+    DialogFrame(onDismiss = onDismiss, width = 820.dp, scroll = true) {
+        Txt(stringResource(R.string.settings_crash_title).uppercase(), display(24.sp), maxLines = 1)
+        Spacer(Modifier.height(Space.xs))
+        Txt(report, body(15.sp, MaterialTheme.colorScheme.onSurfaceVariant), maxLines = 40)
+        Spacer(Modifier.height(Space.lg))
+        Row(horizontalArrangement = Arrangement.spacedBy(Space.sm)) {
+            PrimaryButton(
+                stringResource(R.string.action_close),
+                onDismiss,
+                modifier = Modifier.focusRequester(closeFocus),
+                glyph = Glyph.Close,
+            )
+            GhostButton(
+                stringResource(R.string.settings_crash_clear),
+                onClear,
+                glyph = Glyph.Close,
+            )
+        }
+    }
+    LaunchedEffect(Unit) {
+        delay(100)
+        runCatching { closeFocus.requestFocus() }
+    }
+}
+
 
 private val CardShape = RoundedCornerShape(Radii.xl)
 
 @Composable
 private fun RemotePanel() {
-    val url = remember { RemoteHub.address() }
-    val qr = remember(url) { QrCode.toBitmap(url) }
+    var url by remember { mutableStateOf("") }
+    var qr by remember { mutableStateOf<Bitmap?>(null) }
+    LaunchedEffect(Unit) {
+        val pair = withContext(Dispatchers.IO) {
+            val addr = RemoteHub.address()
+            val bmp = if (addr.isBlank()) null else withContext(Dispatchers.Default) { QrCode.toBitmap(addr) }
+            addr to bmp
+        }
+        url = pair.first
+        qr = pair.second
+    }
     Row(
         Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.surfaceContainer).padding(horizontal = 16.dp, vertical = 16.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        if (qr != null) {
-            Box(Modifier.size(104.dp).background(Color.White, RoundedCornerShape(Radii.lg)).padding(6.dp)) {
-                Image(qr.asImageBitmap(), contentDescription = "phone remote code", Modifier.fillMaxSize())
+        val bmp = qr
+        if (bmp != null) {
+            Box(Modifier.size(104.dp).background(PlayerPaper, RoundedCornerShape(Radii.lg)).padding(6.dp)) {
+                Image(bmp.asImageBitmap(), contentDescription = stringResource(R.string.settings_phone_remote_qr_content_description), Modifier.fillMaxSize())
             }
             Spacer(Modifier.width(18.dp))
         }
         Column {
-            Txt("Scan the code or visit", body(14.sp, MaterialTheme.colorScheme.muted), maxLines = 1)
+            Txt(stringResource(R.string.options_scan_code), body(14.sp, MaterialTheme.colorScheme.muted), maxLines = 1)
             Spacer(Modifier.height(3.dp))
-            Txt(url, cond(18.sp, MaterialTheme.colorScheme.onSurface, 1.sp), maxLines = 1)
+            Txt(url.ifBlank { stringResource(R.string.options_connect_wifi) }, cond(18.sp, MaterialTheme.colorScheme.onSurface, 1.sp), maxLines = 1)
             Spacer(Modifier.height(8.dp))
-            Txt("Then enter PIN ${RemoteHub.pin}", body(14.sp, MaterialTheme.colorScheme.onSurfaceVariant), maxLines = 1)
+            Txt(stringResource(R.string.options_enter_pin, RemoteHub.pin), body(14.sp, MaterialTheme.colorScheme.onSurfaceVariant), maxLines = 1)
         }
     }
 }
@@ -1401,14 +1810,14 @@ private fun PaneToggle(
         modifier = modifier.size(36.dp),
         shape = RoundedCornerShape(Radii.md),
         baseBorder = if (on) MaterialTheme.colorScheme.primary.copy(alpha = 0.45f) else MaterialTheme.colorScheme.outlineVariant,
-        focusBorder = MaterialTheme.colorScheme.primary,
+        focusBorder = MaterialTheme.colorScheme.focus,
         background = if (focused) MaterialTheme.colorScheme.surfaceContainerHigh else Color.Transparent,
-        scaleTo = 1.06f,
+        scaleTo = FocusScale.chip,
         onFocus = { focused = it },
         onClick = onClick,
     ) {
         Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-            GlyphIcon(glyph, 16.dp, if (on) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.muted)
+            GlyphIcon(glyph, 16.dp, if (focused || on) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.muted)
         }
     }
 }
@@ -1420,17 +1829,17 @@ private fun PaneToggle(
 @Composable
 private fun DetailPane(detail: RowDetail?, section: Section) {
     Column(Modifier.fillMaxSize().padding(horizontal = 16.dp, vertical = 16.dp)) {
-        Txt("DETAIL", slab(10.sp, MaterialTheme.colorScheme.primary, 2.4.sp), maxLines = 1)
+        Txt(stringResource(R.string.options_detail), labelCaps(10.sp, MaterialTheme.colorScheme.primary, 2.4.sp), maxLines = 1)
         Spacer(Modifier.height(12.dp))
         if (detail == null) {
             Txt(stringResource(section.titleRes), cond(20.sp, MaterialTheme.colorScheme.onSurface, 1.2.sp), maxLines = 2)
             Spacer(Modifier.height(6.dp))
-            Txt(section.blurb, body(13.sp, MaterialTheme.colorScheme.onSurfaceVariant), maxLines = 4)
+            Txt(stringResource(section.blurbRes), body(13.sp, MaterialTheme.colorScheme.onSurfaceVariant), maxLines = 4)
             Spacer(Modifier.weight(1f))
             Hairline()
             Spacer(Modifier.height(10.dp))
             Txt(
-                "Move through the list. The row you focus shows here.",
+                stringResource(R.string.options_detail_hint),
                 body(12.sp, MaterialTheme.colorScheme.muted),
                 maxLines = 3,
             )
@@ -1444,7 +1853,7 @@ private fun DetailPane(detail: RowDetail?, section: Section) {
             Hairline()
             Spacer(Modifier.height(10.dp))
             if (detail.value != null) {
-                Txt("CURRENT", slab(10.sp, MaterialTheme.colorScheme.muted, 2.2.sp), maxLines = 1)
+                Txt(stringResource(R.string.options_current), labelCaps(10.sp, MaterialTheme.colorScheme.muted, 2.2.sp), maxLines = 1)
                 Spacer(Modifier.height(3.dp))
                 Txt(detail.value, body(14.sp, MaterialTheme.colorScheme.onSurface), maxLines = 3)
                 Spacer(Modifier.height(8.dp))
@@ -1469,13 +1878,13 @@ private fun RailItem(
         modifier = Modifier.fillMaxWidth().height(38.dp).focusRequester(requester),
         shape = RoundedCornerShape(Radii.lg),
         baseBorder = Color.Transparent,
-        focusBorder = MaterialTheme.colorScheme.primary,
+        focusBorder = MaterialTheme.colorScheme.focus,
         background = when {
             focused -> MaterialTheme.colorScheme.surfaceContainerHigh
             selected -> MaterialTheme.colorScheme.surfaceContainer.copy(alpha = 0.70f)
             else -> Color.Transparent
         },
-        scaleTo = 1f,
+        scaleTo = FocusScale.none,
         // TV settings follow focus: moving through the rail opens each category.
         onFocus = {
             focused = it
@@ -1484,13 +1893,13 @@ private fun RailItem(
         onClick = onSelect,
     ) {
         Row(Modifier.fillMaxSize(), verticalAlignment = Alignment.CenterVertically) {
-            // The open category keeps a gold rule at its edge, the way a list marks a place.
+            // The open category keeps an accent rule at its edge, the way a list marks a place.
             Box(
                 Modifier
                     .width(3.dp)
                     .fillMaxHeight()
                     .padding(vertical = 8.dp)
-                    .background(if (selected) MaterialTheme.colorScheme.primary else Color.Transparent, RoundedCornerShape(Radii.xs)),
+                    .background(if (selected) MaterialTheme.colorScheme.accentStrong else Color.Transparent, RoundedCornerShape(Radii.xs)),
             )
             Row(
                 Modifier.fillMaxHeight().padding(start = 9.dp, end = 12.dp),
@@ -1498,11 +1907,11 @@ private fun RailItem(
             ) {
                 Txt(
                     number.toString().padStart(2, '0'),
-                    digits(11.sp, if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.muted, 1.2.sp),
+                    digits(11.sp, if (selected) MaterialTheme.colorScheme.accentStrong else MaterialTheme.colorScheme.muted, 1.2.sp),
                     maxLines = 1,
                 )
                 Spacer(Modifier.width(9.dp))
-                GlyphIcon(item.glyph, 17.dp, if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.muted)
+                GlyphIcon(item.glyph, 17.dp, if (selected) MaterialTheme.colorScheme.accentStrong else MaterialTheme.colorScheme.muted)
                 Spacer(Modifier.width(10.dp))
                 Txt(stringResource(item.titleRes), body(15.sp, if (selected) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant), maxLines = 1)
             }
@@ -1557,12 +1966,12 @@ private fun RowBody(
         }
     }
     Row(Modifier.fillMaxWidth().heightIn(min = 60.dp), verticalAlignment = Alignment.CenterVertically) {
-        // Focus reads as a gold edge on the left, the way TV settings mark the current row.
+        // Focus reads as an accent edge on the left, the way TV settings mark the current row.
         Box(
             Modifier
                 .width(3.dp)
                 .height(38.dp)
-                .background(if (focused) MaterialTheme.colorScheme.primary else Color.Transparent, RoundedCornerShape(Radii.xs)),
+                .background(if (focused) MaterialTheme.colorScheme.accentStrong else Color.Transparent, RoundedCornerShape(Radii.xs)),
         )
         Column(
             Modifier.weight(1f).padding(start = 17.dp, end = 14.dp, top = 10.dp, bottom = 10.dp),
@@ -1590,7 +1999,7 @@ private fun FocusRow(onClick: () -> Unit, content: @Composable (Boolean) -> Unit
         baseBorder = Color.Transparent,
         focusBorder = Color.Transparent,
         background = if (focused) MaterialTheme.colorScheme.surfaceContainerHigh else MaterialTheme.colorScheme.surfaceContainer,
-        scaleTo = 1f,
+        scaleTo = FocusScale.none,
         onFocus = { focused = it },
         onClick = onClick,
     ) { content(focused) }
@@ -1604,13 +2013,15 @@ private fun SettingRow(
     value: String?,
     danger: Boolean = false,
     health: Health? = null,
+    action: String = "",
     onClick: () -> Unit,
 ) {
+    val actionLabel = action.ifBlank { stringResource(R.string.settings_select_to_change) }
     // With a live result the right side holds only a short word: what pressing OK does.
     val side = when {
         health == null -> value
         health.state == Health.State.Off -> health.summary
-        health.state == Health.State.Bad -> "Fix"
+        health.state == Health.State.Bad -> stringResource(R.string.settings_fix_action)
         else -> value
     }
     FocusRow(onClick) { focused ->
@@ -1621,7 +2032,7 @@ private fun SettingRow(
             danger,
             status = health,
             value = side,
-            action = if (health == null) "Select to change it." else "Select to check it again.",
+            action = actionLabel,
         ) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 if (side != null) {
@@ -1668,8 +2079,14 @@ private fun HealthValue(health: Health) {
     }
 }
 
-private val healthCache = java.util.concurrent.ConcurrentHashMap<String, Pair<Long, Health>>()
+private val healthCache = ConcurrentHashMap<String, Pair<Long, Health>>()
 private const val HEALTH_CACHE_MS = 60_000L
+private const val HEALTH_CACHE_MAX = 64
+
+private fun healthKeyHash(raw: String): String {
+    val digest = MessageDigest.getInstance("SHA-256").digest(raw.toByteArray(Charsets.UTF_8))
+    return digest.take(16).joinToString("") { "%02x".format(it) }
+}
 
 /**
  * Runs [check] when any key changes and caches its result for 60 s so scrolling
@@ -1677,7 +2094,10 @@ private const val HEALTH_CACHE_MS = 60_000L
  */
 @Composable
 private fun rememberHealth(vararg keys: Any?, check: suspend () -> Health): Health {
-    val cacheKey = remember(*keys) { keys.joinToString("|") { it?.toString().orEmpty() } }
+    // Hash keys so raw credentials/API keys are never retained in the static cache map.
+    val cacheKey = remember(*keys) {
+        healthKeyHash(keys.joinToString("|") { it?.toString().orEmpty() })
+    }
     val cached = remember(cacheKey) {
         healthCache[cacheKey]?.takeIf { System.currentTimeMillis() - it.first < HEALTH_CACHE_MS }?.second
     }
@@ -1688,7 +2108,15 @@ private fun rememberHealth(vararg keys: Any?, check: suspend () -> Health): Heal
             return@LaunchedEffect
         }
         val fresh = check()
-        healthCache[cacheKey] = System.currentTimeMillis() to fresh
+        // Never cache transient offline/5xx failures or unconfigured states: reconnecting should recover immediately.
+        if (!fresh.isTransientFailure && fresh.state != Health.State.Off) {
+            val now = System.currentTimeMillis()
+            if (healthCache.size >= HEALTH_CACHE_MAX) {
+                healthCache.entries.removeIf { now - it.value.first >= HEALTH_CACHE_MS }
+                if (healthCache.size >= HEALTH_CACHE_MAX) healthCache.clear()
+            }
+            healthCache[cacheKey] = now to fresh
+        }
         health = fresh
     }
     return health
@@ -1716,6 +2144,7 @@ private fun ChoiceDialog(
             ) {
                 // The current model comes first so OK on open keeps it.
                 val ordered = options.sortedByDescending { it == selected }
+                val inUseLabel = stringResource(R.string.settings_in_use)
                 ordered.forEachIndexed { i, option ->
                     Box(if (i == 0) Modifier.focusRequester(first) else Modifier) {
                         FocusRow({ onPick(option) }) { focused ->
@@ -1723,10 +2152,10 @@ private fun ChoiceDialog(
                                 option,
                                 null,
                                 focused,
-                                value = if (option == selected) "In use" else null,
-                                action = "Select to use this model.",
+                                value = if (option == selected) inUseLabel else null,
+                                action = stringResource(R.string.options_action_use_model),
                             ) {
-                                if (option == selected) HealthValue(Health.ok("In use"))
+                                if (option == selected) HealthValue(Health.ok(inUseLabel))
                             }
                         }
                     }
@@ -1742,84 +2171,6 @@ private fun ChoiceDialog(
     }
 }
 
-/**
- * The photograph credits for the theme backdrops and the weather skies. The rows
- * come from res/raw/art_photos.tsv, the same file scripts/PhotoArt.java cuts the
- * images from, so there is one list to keep. Two columns hold all of them, and
- * only the Back button takes focus.
- */
-@Composable
-private fun CreditsDialog(onDismiss: () -> Unit) {
-    val context = LocalContext.current
-    var credits by remember { mutableStateOf<List<PhotoCredit>>(emptyList()) }
-    LaunchedEffect(Unit) {
-        credits = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { photoCredits(context) }
-    }
-    val back = remember { FocusRequester() }
-    DialogFrame(onDismiss = onDismiss, width = 840.dp, scroll = true) {
-        Column {
-            Txt("PHOTO CREDITS", display(26.sp), maxLines = 1)
-            Spacer(Modifier.height(4.dp))
-            Txt(
-                "The theme backdrops and the weather skies are photographs from Wikimedia Commons. " +
-                    "Each licence allows reuse when the author is named.",
-                body(16.sp, MaterialTheme.colorScheme.muted),
-                maxLines = 2,
-            )
-            Spacer(Modifier.height(10.dp))
-            Row(horizontalArrangement = Arrangement.spacedBy(1.dp)) {
-                credits.chunked(((credits.size + 1) / 2).coerceAtLeast(1)).forEach { column ->
-                    Column(
-                        Modifier.weight(1f).clip(CardShape).background(MaterialTheme.colorScheme.outlineVariant),
-                        verticalArrangement = Arrangement.spacedBy(1.dp),
-                    ) {
-                        column.forEach { CreditBody(it) }
-                    }
-                }
-            }
-            Spacer(Modifier.height(10.dp))
-            Box(Modifier.focusRequester(back)) { BackButton(onDismiss) }
-        }
-    }
-    LaunchedEffect(Unit) {
-        delay(120)
-        runCatching { back.requestFocus() }
-    }
-}
-
-/** One credit row: the place and photo, then the author and the licence. */
-@Composable
-private fun CreditBody(credit: PhotoCredit) {
-    Column(
-        Modifier
-            .fillMaxWidth()
-            .padding(start = 16.dp, end = 12.dp, top = 8.dp, bottom = 8.dp),
-    ) {
-        Txt("${credit.place}  \u00B7  ${credit.photo}", body(17.sp, MaterialTheme.colorScheme.onSurfaceVariant), maxLines = 1)
-        Spacer(Modifier.height(3.dp))
-        Txt("${credit.author}  \u00B7  ${credit.licence}", cond(13.sp, MaterialTheme.colorScheme.muted, 1.2.sp), maxLines = 1)
-    }
-}
-
-/** One row of res/raw/art_photos.tsv: src, out, fx, fy, kind, place, photo, author, licence, page. */
-private data class PhotoCredit(
-    val place: String,
-    val photo: String,
-    val author: String,
-    val licence: String,
-)
-
-private fun photoCredits(context: android.content.Context): List<PhotoCredit> =
-    runCatching {
-        context.resources.openRawResource(R.raw.art_photos).bufferedReader().useLines { lines ->
-            lines.mapNotNull { line ->
-                val cells = line.split('\t')
-                if (line.startsWith("#") || cells.size < 9) null
-                else PhotoCredit(cells[5], cells[6], cells[7], cells[8])
-            }.toList()
-        }
-    }.getOrDefault(emptyList())
-
 /** At-a-glance health of one area. Selecting it opens that category. */
 @Composable
 private fun OverviewTile(
@@ -1831,16 +2182,18 @@ private fun OverviewTile(
 ) {
     var focused by remember { mutableStateOf(false) }
     val report = LocalRowDetail.current
+    val openDetail = stringResource(R.string.settings_opens_settings, label)
+    val openAction = stringResource(R.string.settings_select_to_open)
     Focusable(
         modifier = modifier.heightIn(min = 84.dp),
         shape = CardShape,
         baseBorder = MaterialTheme.colorScheme.outlineVariant,
-        focusBorder = MaterialTheme.colorScheme.primary,
+        focusBorder = MaterialTheme.colorScheme.focus,
         background = if (focused) MaterialTheme.colorScheme.surfaceContainerHigh else MaterialTheme.colorScheme.surfaceContainer,
-        scaleTo = 1.02f,
+        scaleTo = FocusScale.row,
         onFocus = {
             focused = it
-            if (it) report?.invoke(RowDetail(label, "Opens the $label settings.", value, "Select to open."))
+            if (it) report?.invoke(RowDetail(label, openDetail, value, openAction))
         },
         onClick = onClick,
     ) {
@@ -1884,8 +2237,10 @@ private fun StepperRow(
                     } else false
                 }
                 Key.DirectionRight -> {
-                    if (value < range.last) onChange(value + 1)
-                    true
+                    if (value < range.last) {
+                        onChange(value + 1)
+                        true
+                    } else false
                 }
                 else -> false
             }
@@ -1894,7 +2249,7 @@ private fun StepperRow(
         baseBorder = Color.Transparent,
         focusBorder = Color.Transparent,
         background = if (focused) MaterialTheme.colorScheme.surfaceContainerHigh else MaterialTheme.colorScheme.surfaceContainer,
-        scaleTo = 1f,
+        scaleTo = FocusScale.none,
         onFocus = { focused = it },
         onClick = { onChange(if (value >= range.last) range.first else value + 1) },
     ) {
@@ -1903,7 +2258,7 @@ private fun StepperRow(
             detail,
             focused,
             value = format?.invoke(value) ?: "$value $unit",
-            action = "Left and right change it.",
+            action = stringResource(R.string.options_action_change_lr),
         ) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 val canDown = focused && value > range.first
@@ -1939,8 +2294,8 @@ private fun ToggleRow(label: String, detail: String?, value: Boolean, onToggle: 
             label,
             detail,
             focused,
-            value = if (value) "On" else "Off",
-            action = "Select to switch it.",
+            value = if (value) stringResource(R.string.settings_on) else stringResource(R.string.settings_off),
+            action = stringResource(R.string.options_action_switch),
         ) { Switch(value) }
     }
 }
@@ -1950,46 +2305,49 @@ private fun Switch(on: Boolean) {
     GlyphIcon(if (on) Glyph.ToggleOn else Glyph.ToggleOff, 30.dp, if (on) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant)
 }
 
-private fun show(value: String): String = value.ifBlank { "Not configured" }
+@Composable
+private fun show(value: String): String = value.ifBlank { stringResource(R.string.settings_not_configured) }
 
-private fun mask(value: String): String = if (value.isBlank()) "Not configured" else "Saved"
+@Composable
+private fun mask(value: String): String = if (value.isBlank()) stringResource(R.string.settings_not_configured) else stringResource(R.string.settings_saved_value)
 
+@Composable
 private fun count(value: String): String {
     val lines = value.lines().count { it.isNotBlank() }
     return when (lines) {
-        0 -> "Not configured"
+        0 -> stringResource(R.string.settings_not_configured)
         1 -> value.trim()
-        else -> "$lines saved"
+        else -> stringResource(R.string.settings_saved_count, lines)
     }
 }
 
-private fun plural(n: Int, word: String): String = "$n $word" + if (n == 1) "" else "s"
-
 /** "1,835 of 8,243 filled - 60.1 MB": the guide's coverage and its size on disk. */
+@Composable
 private fun guideCoverage(health: GuideHealth): String =
-    thousands(health.filled) + " of " + thousands(health.channels) + " filled - " + guideSize(health.bytes)
+    stringResource(R.string.settings_guide_coverage, thousands(health.filled), thousands(health.channels), guideSize(health.bytes))
 
 /**
  * "Sources: xtream, free-us" then "Gaps: US 258 - UK 74". Two lines, the most
  * channels first, so the markets that still need a guide read first.
  */
+@Composable
 private fun guideGaps(health: GuideHealth): String {
     val lines = ArrayList<String>(2)
-    if (health.sources.isNotEmpty()) lines.add("Sources: " + health.sources.joinToString(", "))
+    if (health.sources.isNotEmpty()) lines.add(stringResource(R.string.settings_guide_sources, health.sources.joinToString(", ")))
     val worst = health.gaps.entries.sortedByDescending { it.value }.take(5)
     lines.add(
-        if (worst.isEmpty()) "No gaps: every channel has listings."
-        else "Gaps: " + worst.joinToString(" - ") { (market, n) -> market.uppercase() + " " + thousands(n) }
+        if (worst.isEmpty()) stringResource(R.string.settings_guide_no_gaps)
+        else stringResource(R.string.settings_guide_gaps, worst.joinToString(" - ") { (market, n) -> market.uppercase() + " " + thousands(n) })
     )
     return lines.joinToString("\n")
 }
 
 private fun thousands(n: Int): String =
-    String.format(java.util.Locale.US, "%,d", n)
+    String.format(Locale.US, "%,d", n)
 
 private fun guideSize(bytes: Long): String = when {
-    bytes >= 1024L * 1024L -> String.format(java.util.Locale.US, "%.1f MB", bytes / 1048576.0)
-    bytes >= 1024L -> String.format(java.util.Locale.US, "%.0f KB", bytes / 1024.0)
+    bytes >= 1024L * 1024L -> String.format(Locale.US, "%.1f MB", bytes / 1048576.0)
+    bytes >= 1024L -> String.format(Locale.US, "%.0f KB", bytes / 1024.0)
     else -> "$bytes bytes"
 }
 

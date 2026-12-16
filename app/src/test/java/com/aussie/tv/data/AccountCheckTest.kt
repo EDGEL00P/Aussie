@@ -78,6 +78,34 @@ class AccountCheckTest {
         assertEquals("Invalid API key", h.summary)
     }
 
+    // --------------------------------------------------------- Premiumize
+
+    @Test fun premiumizeInvalidKeyIsBadNotWarn() {
+        val withMsg = AccountCheck.parsePremiumize("""{"status":"error","message":"Not logged in."}""", now, utc)
+        assertEquals(Health.State.Bad, withMsg.state)
+        assertEquals("Not logged in.", withMsg.summary)
+
+        val bare = AccountCheck.parsePremiumize("""{"status":"error"}""", now, utc)
+        assertEquals(Health.State.Bad, bare.state)
+        assertEquals("Invalid key", bare.summary)
+    }
+
+    @Test fun premiumizeActiveEndingSoonAndExpiredMatchOtherDebrid() {
+        val activeUntil = Instant.parse("2027-01-08T00:00:00Z").epochSecond
+        val active = AccountCheck.parsePremiumize("""{"status":"success","premium_until":$activeUntil}""", now, utc)
+        assertEquals(Health.State.Ok, active.state)
+        assertEquals("Premium · 30 days remaining", active.summary)
+
+        val soonUntil = Instant.parse("2026-12-12T00:00:00Z").epochSecond
+        val soon = AccountCheck.parsePremiumize("""{"status":"success","premium_until":$soonUntil}""", now, utc)
+        assertEquals(Health.State.Warn, soon.state)
+        assertFalse(soon.isTransientFailure)
+
+        val expiredUntil = Instant.parse("2026-11-01T00:00:00Z").epochSecond
+        val expired = AccountCheck.parsePremiumize("""{"status":"success","premium_until":$expiredUntil}""", now, utc)
+        assertEquals(Health.State.Bad, expired.state)
+    }
+
     // ------------------------------------------------------------- Trakt
 
     @Test fun traktVipUser() {
@@ -155,8 +183,14 @@ class AccountCheckTest {
         assertEquals(Health.bad("Invalid key"), AccountCheck.failure(IOException("HTTP 401 nope")))
         assertEquals(Health.bad("Invalid key"), AccountCheck.failure(IOException("HTTP 403 nope")))
         assertEquals(Health.bad("Address not found"), AccountCheck.failure(IOException("HTTP 404 x")))
-        assertEquals(Health.warn("Server error 502"), AccountCheck.failure(IOException("HTTP 502 bad gateway")))
-        assertEquals(Health.State.Warn, AccountCheck.failure(java.net.UnknownHostException("x")).state)
+        val serverErr = AccountCheck.failure(IOException("HTTP 502 bad gateway"))
+        assertEquals(Health.warn("Server error 502"), serverErr)
+        assertTrue(serverErr.isTransientFailure)
+        val offline = AccountCheck.failure(java.net.UnknownHostException("x"))
+        assertEquals(Health.State.Warn, offline.state)
+        assertTrue(offline.isTransientFailure)
+        assertEquals(Health.bad("Session expired - pair again"), AccountCheck.failure(TraktExpiredException(), "Session expired - pair again"))
+        assertEquals(Health.bad("Session expired - pair again"), AccountCheck.failure(SimklExpiredException(), "Session expired - pair again"))
     }
 
     @Test fun rejectedOnlyForAuthFailures() {

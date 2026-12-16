@@ -31,7 +31,8 @@ import com.aussie.tv.data.SettingsStore
 import com.aussie.tv.data.WeatherRepository
 import com.aussie.tv.data.clockLabel
 import com.aussie.tv.data.weatherText
-import com.aussie.tv.ui.ThemePreset
+import com.aussie.tv.ui.DesignArt
+import com.aussie.tv.ui.DesignScene
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -45,9 +46,9 @@ import java.util.Locale
 /**
  * Android TV system screensaver ([DreamService]).
  *
- * Reuses AUSSIE's seasonal photography (or an optional Media3 video stream URL
- * set in Appearance), [WeatherRepository] live forecast, 24/12-hour clock,
- * active [MediaSessionBridge.nowPlaying] card, and gentle OLED pixel drift.
+ * Reuses AUSSIE's photograph (or an optional Media3 video stream URL set in
+ * Appearance), [WeatherRepository] live forecast, 24/12-hour clock, active
+ * [MediaSessionBridge.nowPlaying] card, and gentle OLED pixel drift.
  */
 class AussieDreamService : DreamService() {
 
@@ -97,11 +98,11 @@ internal class DreamBackdropController(
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private val handler = Handler(Looper.getMainLooper())
 
-    private val slides = ThemePreset.entries
-    private var slideIndex = 0
     private var driftStep = 0
     private var exo: ExoPlayer? = null
     private var forecast: Forecast? = null
+    private var stopped = false
+    private var wakeKeyDown: Int? = null
 
     private lateinit var photoView: ImageView
     private lateinit var playerView: PlayerView
@@ -118,13 +119,6 @@ internal class DreamBackdropController(
         override fun run() {
             updateClockAndNowPlaying()
             handler.postDelayed(this, 5_000L)
-        }
-    }
-
-    private val slideRunnable = object : Runnable {
-        override fun run() {
-            advanceSlide(1)
-            handler.postDelayed(this, SLIDE_INTERVAL_MS)
         }
     }
 
@@ -231,15 +225,12 @@ internal class DreamBackdropController(
 
         container.addView(hudColumn)
 
-        val currentTheme = store.current.theme
-        slideIndex = slides.indexOfFirst { it.key == currentTheme }.takeIf { it >= 0 } ?: 0
-        showSlide(slideIndex)
+        sceneText.text = DesignScene
+        showDesignArt()
 
         val videoUrl = store.current.screensaverVideoUrl.trim()
         if (videoUrl.isNotBlank()) {
             startVideoBackdrop(videoUrl)
-        } else {
-            handler.postDelayed(slideRunnable, SLIDE_INTERVAL_MS)
         }
 
         updateClockAndNowPlaying()
@@ -248,7 +239,7 @@ internal class DreamBackdropController(
 
         scope.launch {
             val prefs = store.current
-            val loaded = runCatching { withContext(Dispatchers.IO) { WeatherRepository.forecast(prefs) } }.getOrNull()
+            val loaded = com.aussie.tv.data.attempt { withContext(Dispatchers.IO) { WeatherRepository.forecast(prefs) } }.getOrNull()
             if (loaded != null) {
                 forecast = loaded
                 renderWeather(loaded)
@@ -258,21 +249,29 @@ internal class DreamBackdropController(
 
     @OptIn(UnstableApi::class)
     private fun startVideoBackdrop(url: String) {
-        runCatching {
-            val player = ExoPlayer.Builder(context).build().apply {
+        var created: ExoPlayer? = null
+        val ok = runCatching {
+            val player = ExoPlayer.Builder(context).build()
+            created = player
+            player.apply {
                 volume = 0f
                 repeatMode = Player.REPEAT_MODE_ONE
                 setMediaItem(MediaItem.fromUri(url))
                 addListener(
                     object : Player.Listener {
                         override fun onRenderedFirstFrame() {
-                            playerView.visibility = View.VISIBLE
+                            if (!stopped && ::playerView.isInitialized) {
+                                playerView.visibility = View.VISIBLE
+                            }
                         }
 
                         override fun onPlayerError(error: androidx.media3.common.PlaybackException) {
-                            playerView.visibility = View.GONE
-                            handler.removeCallbacks(slideRunnable)
-                            handler.postDelayed(slideRunnable, SLIDE_INTERVAL_MS)
+                            if (::playerView.isInitialized) {
+                                playerView.player = null
+                                playerView.visibility = View.GONE
+                            }
+                            if (exo === player) exo = null
+                            runCatching { player.release() }
                         }
                     },
                 )
@@ -281,21 +280,37 @@ internal class DreamBackdropController(
             }
             exo = player
             playerView.player = player
+        }.isSuccess
+        if (!ok) {
+            if (::playerView.isInitialized) {
+                playerView.player = null
+                playerView.visibility = View.GONE
+            }
+            if (exo === created) exo = null
+            runCatching { created?.release() }
         }
     }
 
-    private fun showSlide(index: Int) {
-        val preset = slides[index % slides.size]
-        photoView.animate().alpha(0.35f).setDuration(250L).withEndAction {
-            photoView.setImageResource(preset.art)
-            sceneText.text = preset.scene
-            photoView.animate().alpha(1f).setDuration(500L).start()
-        }.start()
-    }
-
-    private fun advanceSlide(delta: Int) {
-        slideIndex = (slideIndex + delta + slides.size) % slides.size
-        showSlide(slideIndex)
+    /** Decodes the one photograph off the frame thread; the photo stays for good. */
+    private fun showDesignArt() {
+        if (stopped || !::photoView.isInitialized) return
+        scope.launch {
+            val bmp = withContext(Dispatchers.IO) {
+                runCatching {
+                    val res = context.resources
+                    val bounds = android.graphics.BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                    android.graphics.BitmapFactory.decodeResource(res, DesignArt, bounds)
+                    var sample = 1
+                    while (bounds.outWidth / (sample * 2) >= 1920 || bounds.outHeight / (sample * 2) >= 1920) {
+                        sample *= 2
+                    }
+                    val opts = android.graphics.BitmapFactory.Options().apply { inSampleSize = sample }
+                    android.graphics.BitmapFactory.decodeResource(res, DesignArt, opts)
+                }.getOrNull()
+            }
+            if (stopped || !::photoView.isInitialized) return@launch
+            if (bmp != null) photoView.setImageBitmap(bmp) else photoView.setImageResource(DesignArt)
+        }
     }
 
     private fun updateClockAndNowPlaying() {
@@ -339,33 +354,45 @@ internal class DreamBackdropController(
     }
 
     fun handleKey(event: KeyEvent): Boolean {
+        val code = event.keyCode
+        if (code == KeyEvent.KEYCODE_VOLUME_UP || code == KeyEvent.KEYCODE_VOLUME_DOWN || code == KeyEvent.KEYCODE_VOLUME_MUTE) {
+            return false
+        }
+        if (event.action == KeyEvent.ACTION_UP) {
+            if (wakeKeyDown == code) {
+                wakeKeyDown = null
+                onWake()
+                return true
+            }
+            return code == KeyEvent.KEYCODE_DPAD_RIGHT ||
+                code == KeyEvent.KEYCODE_DPAD_LEFT ||
+                code == KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE ||
+                code == KeyEvent.KEYCODE_MEDIA_PLAY ||
+                code == KeyEvent.KEYCODE_MEDIA_PAUSE
+        }
         if (event.action != KeyEvent.ACTION_DOWN) return false
-        return when (event.keyCode) {
-            KeyEvent.KEYCODE_DPAD_RIGHT -> {
-                advanceSlide(1)
-                true
-            }
-            KeyEvent.KEYCODE_DPAD_LEFT -> {
-                advanceSlide(-1)
-                true
-            }
+        return when (code) {
             KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE, KeyEvent.KEYCODE_MEDIA_PLAY, KeyEvent.KEYCODE_MEDIA_PAUSE -> {
                 MediaSessionBridge.togglePlayPause()
-                handler.postDelayed({ updateClockAndNowPlaying() }, 200L)
+                handler.postDelayed({ if (!stopped) updateClockAndNowPlaying() }, 200L)
                 true
             }
-            KeyEvent.KEYCODE_VOLUME_UP, KeyEvent.KEYCODE_VOLUME_DOWN, KeyEvent.KEYCODE_VOLUME_MUTE -> false
             else -> {
-                onWake()
+                // Consume DOWN and wake on matching UP so ACTION_UP never leaks to the screen below.
+                wakeKeyDown = code
                 true
             }
         }
     }
 
     fun stop() {
+        stopped = true
+        wakeKeyDown = null
         handler.removeCallbacksAndMessages(null)
         scope.cancel()
-        playerView.player = null
+        if (::photoView.isInitialized) photoView.animate().cancel()
+        if (::hudColumn.isInitialized) hudColumn.animate().cancel()
+        if (::playerView.isInitialized) playerView.player = null
         runCatching { exo?.release() }
         exo = null
     }
@@ -380,7 +407,6 @@ internal class DreamBackdropController(
         TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_DIP, value.toFloat(), context.resources.displayMetrics).toInt()
 
     companion object {
-        private const val SLIDE_INTERVAL_MS = 25_000L
         private const val DRIFT_INTERVAL_MS = 45_000L
         private val DRIFT_OFFSETS = listOf(0 to 0, 14 to -8, -10 to -14, 12 to -4, -14 to -10)
     }

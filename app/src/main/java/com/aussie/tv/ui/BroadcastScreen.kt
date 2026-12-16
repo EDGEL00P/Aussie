@@ -15,6 +15,7 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
@@ -34,6 +35,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.res.stringResource
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -58,6 +60,7 @@ import androidx.compose.ui.unit.sp
 import com.aussie.tv.data.AppState
 import com.aussie.tv.data.QrCode
 import com.aussie.tv.DebugSeed
+import com.aussie.tv.R
 import com.aussie.tv.data.AppsRepository
 import com.aussie.tv.data.Net
 import com.aussie.tv.data.Prefs
@@ -74,13 +77,6 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-
-/** YouTube Red from brand.youtube, used only on this screen so it reads as YouTube. */
-private val TUBE_RED = Color(0xFFFF0033)
-
-/** YouTube's focused-chip white and its "almost black" ink (brand.youtube). */
-private val TUBE_WHITE = Color(0xFFF1F1F1)
-private val TUBE_INK = Color(0xFF212121)
 
 private enum class Browse { Trending, Music, Gaming, Live, SignIn }
 
@@ -126,6 +122,16 @@ fun BroadcastScreen(
 
     val heroFocus = remember { FocusRequester() }
 
+    // Coming back from a page: put the viewer on the featured video, not nowhere.
+    var hadPage by remember { mutableStateOf(false) }
+    LaunchedEffect(page) {
+        if (page == null && hadPage) {
+            delay(60)
+            runCatching { heroFocus.requestFocus() }
+        }
+        hadPage = page != null
+    }
+
     fun openYouTube(target: String = "https://www.youtube.com") {
         AppsRepository.openYouTube(state.context, target)
     }
@@ -134,8 +140,8 @@ fun BroadcastScreen(
         val text = query.trim()
         if (text.isEmpty()) return
         scope.launch {
-            // Links and @handles keep their dots; plain words get the cleaner.
-            state.submitTubeQuery(if (looksLikeLink(text)) text else cleanedQuery(text))
+            // Links and @handles route themselves; plain words are a search.
+            state.submitTubeQuery(text)
         }
     }
 
@@ -156,13 +162,13 @@ fun BroadcastScreen(
             // One compact bar: search, the browse chips, the official app. The
             // chips stay put while the feed scrolls, as YouTube's own chip bar does.
             Row(
-                Modifier.fillMaxWidth(),
+                Modifier.fillMaxWidth().heightIn(min = TabBarHeight),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 SearchField(
                     query = query,
                     onQueryChange = { query = it },
-                    hint = "Search YouTube",
+                    hint = stringResource(R.string.tube_search_hint),
                     modifier = Modifier.width(if (page == null) 240.dp else 460.dp),
                     onSearch = { submit() },
                 )
@@ -171,15 +177,18 @@ fun BroadcastScreen(
                 if (page == null) {
                     Spacer(Modifier.width(8.dp))
                     Row(
-                        modifier = Modifier.weight(1f).horizontalScroll(rememberScrollState()),
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        modifier = Modifier
+                            .weight(1f)
+                            .horizontalScroll(rememberScrollState())
+                            .padding(horizontal = Space.xs, vertical = Space.xxs),
+                        horizontalArrangement = Arrangement.spacedBy(Space.xs),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        HomeChip("trending") { browse(Browse.Trending) }
-                        HomeChip("music") { browse(Browse.Music) }
-                        HomeChip("gaming") { browse(Browse.Gaming) }
-                        HomeChip("live") { browse(Browse.Live) }
-                        HomeChip("subscriptions") { browse(Browse.SignIn) }
+                        HomeChip(stringResource(R.string.tube_chip_trending)) { browse(Browse.Trending) }
+                        HomeChip(stringResource(R.string.tube_chip_music)) { browse(Browse.Music) }
+                        HomeChip(stringResource(R.string.tube_chip_gaming)) { browse(Browse.Gaming) }
+                        HomeChip(stringResource(R.string.tube_chip_live)) { browse(Browse.Live) }
+                        HomeChip(stringResource(R.string.tube_chip_subscriptions)) { browse(Browse.SignIn) }
                     }
                     Spacer(Modifier.width(8.dp))
                     IconTile(Glyph.Broadcast) { openYouTube() }
@@ -203,11 +212,17 @@ fun BroadcastScreen(
                     state.tubeRows.isEmpty() && state.tubeLoading -> Box(
                         Modifier.fillMaxSize(),
                         contentAlignment = Alignment.Center,
-                    ) { PlayerSpinner() }
+                    ) {
+                        LoadingPanel(
+                            title = stringResource(R.string.tube_loading_title),
+                            source = stringResource(R.string.tube_source),
+                            onRetry = { scope.launch { state.loadTube(force = true) } },
+                        )
+                    }
                     state.tubeRows.isEmpty() -> EmptyPanel(
-                        title = "No Videos Available",
-                        message = state.tubeError ?: "No videos are available at the moment.",
-                        action = "Try again",
+                        title = stringResource(R.string.tube_empty_title),
+                        message = state.tubeError ?: stringResource(R.string.tube_empty_message),
+                        action = stringResource(R.string.tube_action_try_again),
                         onAction = { scope.launch { state.loadTube(force = true) } },
                     )
                     else -> Feed(
@@ -221,23 +236,21 @@ fun BroadcastScreen(
             }
         }
 
-        state.tubeResolving?.let { title -> ResolvingOverlay(title) }
-
         state.tubeNotice?.let { message ->
             BackHandler(enabled = !LocalPlayerActive.current) { state.dismissTubeNotice() }
-            Box(Modifier.align(Alignment.TopCenter).padding(top = TabBarHeight + Overlay.edgeV)) {
+            Box(Modifier.align(Alignment.TopCenter).padding(top = TabBarHeight + Space.xs)) {
                 Row(
                     Modifier
                         .widthIn(max = 820.dp)
                         .clip(RoundedCornerShape(Radii.md))
-                        .background(Color(0xFF24100E))
-                        .border(1.dp, TUBE_RED.copy(alpha = 0.75f), RoundedCornerShape(Radii.md))
+                        .background(MaterialTheme.colorScheme.surfaceContainer)
+                        .border(1.dp, MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(Radii.md))
                         .padding(horizontal = Overlay.pad, vertical = Overlay.gap),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Txt(message, body(15.sp, MaterialTheme.colorScheme.onSurface), Modifier.weight(1f), maxLines = 2)
                     Spacer(Modifier.width(Overlay.gap))
-                    GhostButton("Close", { state.dismissTubeNotice() }, glyph = Glyph.Close)
+                    GhostButton(stringResource(R.string.tube_action_close), { state.dismissTubeNotice() }, glyph = Glyph.Close)
                 }
             }
         }
@@ -275,7 +288,7 @@ private fun Feed(
         }
         if (state.tubeLoading) {
             Spacer(Modifier.height(2.dp))
-            Txt("Refreshing...", body(13.sp, MaterialTheme.colorScheme.muted), Modifier.padding(start = 2.dp), maxLines = 1)
+            Txt(stringResource(R.string.tube_refreshing), body(13.sp, MaterialTheme.colorScheme.muted), Modifier.padding(start = 2.dp), maxLines = 1)
         }
         if (state.tubeError != null && rows.isNotEmpty()) {
             Spacer(Modifier.height(2.dp))
@@ -285,7 +298,7 @@ private fun Feed(
             ) {
                 Txt(state.tubeError.orEmpty(), body(13.sp, MaterialTheme.colorScheme.muted), Modifier.weight(1f), maxLines = 2)
                 Spacer(Modifier.width(8.dp))
-                GhostButton("Try again", onRetry, glyph = Glyph.Refresh)
+                GhostButton(stringResource(R.string.tube_action_try_again), onRetry, glyph = Glyph.Refresh)
             }
         }
     }
@@ -296,7 +309,7 @@ private fun Feed(
 private val ROW_PIVOT = 32.dp
 
 /** Where a focused card lands in its row: at the left edge, past the padding. */
-private val CARD_PIVOT = TvLayout.shelfHorizontalPadding
+private val CARD_PIVOT = Space.xs
 
 /**
  * Vertical feed scrolling, YouTube-TV style: nothing moves while the focused
@@ -323,17 +336,17 @@ private fun HomeChip(label: String, onClick: () -> Unit) {
     Focusable(
         modifier = Modifier.height(34.dp),
         shape = RoundedCornerShape(Radii.lg),
-        background = if (focused) TUBE_WHITE else Color.White.copy(alpha = 0.10f),
+        background = if (focused) MaterialTheme.colorScheme.focus else MaterialTheme.colorScheme.outlineVariant,
         baseBorder = Color.Transparent,
-        focusBorder = TUBE_WHITE,
-        scaleTo = 1.04f,
+        focusBorder = Color.Transparent,
+        scaleTo = FocusScale.chip,
         onFocus = { focused = it },
         onClick = onClick,
     ) {
         Box(Modifier.fillMaxHeight().padding(horizontal = 12.dp), contentAlignment = Alignment.Center) {
             Txt(
                 label.uppercase(),
-                cond(12.sp, if (focused) TUBE_INK else MaterialTheme.colorScheme.onSurface, 1.6.sp),
+                cond(12.sp, if (focused) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurface, 1.6.sp),
                 maxLines = 1,
             )
         }
@@ -346,9 +359,10 @@ private fun IconTile(glyph: Glyph, onClick: () -> Unit) {
     Focusable(
         modifier = Modifier.width(44.dp).height(40.dp),
         shape = RoundedCornerShape(Radii.md),
-        background = Color.White.copy(alpha = 0.08f),
+        background = MaterialTheme.colorScheme.outlineVariant,
         baseBorder = Color.Transparent,
-        focusBorder = MaterialTheme.colorScheme.onSurface,
+        focusBorder = MaterialTheme.colorScheme.focus,
+        scaleTo = FocusScale.chip,
         onClick = onClick,
     ) {
         Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
@@ -357,7 +371,7 @@ private fun IconTile(glyph: Glyph, onClick: () -> Unit) {
     }
 }
 
-/** YouTube's own corner badge: white digits on a black pill; LIVE is red. */
+/** How YouTube's own corner badge reads: white digits on a dark pill; LIVE is the accent. */
 @Composable
 private fun TimeBadge(video: YouTubeVideo, modifier: Modifier = Modifier) {
     val live = video.live
@@ -365,12 +379,12 @@ private fun TimeBadge(video: YouTubeVideo, modifier: Modifier = Modifier) {
     Box(
         modifier
             .clip(RoundedCornerShape(Radii.sm))
-            .background(if (live) TUBE_RED else Color.Black.copy(alpha = 0.82f))
+            .background(if (live) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.scrim.copy(alpha = 0.82f))
             .padding(horizontal = 6.dp, vertical = 2.dp),
     ) {
         Txt(
-            if (live) "LIVE" else durationLabel(video.durationSec),
-            body(12.sp, Color.White).copy(fontWeight = FontWeight.SemiBold),
+            if (live) stringResource(R.string.tube_live) else durationLabel(video.durationSec),
+            body(12.sp, MaterialTheme.colorScheme.onSurface).copy(fontWeight = FontWeight.SemiBold),
             maxLines = 1,
         )
     }
@@ -384,14 +398,15 @@ private fun HeroCard(
     onOpen: (String) -> Unit,
 ) {
     // Non-focusable outer frame so the inner Play / Open buttons own focus cleanly with no nested Focusable trap.
-    val shape = RoundedCornerShape(Radii.xl)
+    val shape = RoundedCornerShape(Radii.md)
+    val scrim = MaterialTheme.colorScheme.scrim
     Box(
         modifier = Modifier
             .fillMaxWidth()
             .height(176.dp)
             .clip(shape)
-            .background(Color.Black)
-            .border(1.dp, Color.White.copy(alpha = 0.08f), shape),
+            .background(scrim)
+            .border(1.dp, MaterialTheme.colorScheme.outlineVariant, shape),
     ) {
         // Art sits on the right two thirds; the left third is a clean text panel,
         // the billboard layout YouTube and Google TV use for a featured title.
@@ -405,9 +420,9 @@ private fun HeroCard(
         Box(
             Modifier.fillMaxSize().background(
                 Brush.horizontalGradient(
-                    0.00f to Color.Black,
-                    0.34f to Color.Black,
-                    0.62f to Color.Black.copy(alpha = 0.55f),
+                    0.00f to scrim,
+                    0.34f to scrim,
+                    0.62f to scrim.copy(alpha = 0.55f),
                     1.00f to Color.Transparent,
                 )
             )
@@ -416,7 +431,7 @@ private fun HeroCard(
             Modifier.fillMaxSize().background(
                 Brush.verticalGradient(
                     0.55f to Color.Transparent,
-                    1.00f to Color.Black.copy(alpha = 0.55f),
+                    1.00f to scrim.copy(alpha = 0.55f),
                 )
             )
         )
@@ -430,32 +445,32 @@ private fun HeroCard(
                         .width(26.dp)
                         .height(18.dp)
                         .clip(RoundedCornerShape(Radii.xs))
-                        .background(TUBE_RED),
+                        .background(MaterialTheme.colorScheme.primary),
                     contentAlignment = Alignment.Center,
                 ) {
-                    GlyphIcon(Glyph.Play, 10.dp, Color.White)
+                    GlyphIcon(Glyph.Play, 10.dp, MaterialTheme.colorScheme.focus)
                 }
                 Spacer(Modifier.width(6.dp))
-                Txt("FEATURED", cond(12.sp, MaterialTheme.colorScheme.onSurfaceVariant, 2.4.sp), maxLines = 1)
+                Txt(stringResource(R.string.tube_featured), cond(12.sp, MaterialTheme.colorScheme.onSurfaceVariant, 2.4.sp), maxLines = 1)
                 Spacer(Modifier.width(8.dp))
                 TimeBadge(video)
             }
             Spacer(Modifier.height(8.dp))
             Txt(
                 video.title,
-                body(24.sp, Color.White).copy(fontWeight = FontWeight.SemiBold, lineHeight = 29.sp),
+                body(24.sp, MaterialTheme.colorScheme.onSurface).copy(fontWeight = FontWeight.SemiBold, lineHeight = 29.sp),
                 maxLines = 2,
             )
             Spacer(Modifier.height(4.dp))
             Txt(
                 listOf(video.channel, video.metaLine).filter { it.isNotBlank() }.joinToString("  -  "),
-                body(14.sp, Color.White.copy(alpha = 0.66f)),
+                body(14.sp, MaterialTheme.colorScheme.onSurfaceVariant),
                 maxLines = 1,
             )
             Spacer(Modifier.height(10.dp))
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                PrimaryButton("Play", { onPlay(video) }, modifier = Modifier.focusRequester(focus), glyph = Glyph.Play)
-                GhostButton("Open on YouTube", { onOpen(video.watchUrl) }, glyph = Glyph.Broadcast)
+                PrimaryButton(stringResource(R.string.tube_action_play), { onPlay(video) }, modifier = Modifier.focusRequester(focus), glyph = Glyph.Play)
+                GhostButton(stringResource(R.string.tube_action_open), { onOpen(video.watchUrl) }, glyph = Glyph.Broadcast)
             }
         }
     }
@@ -475,9 +490,14 @@ private fun TubePageView(
     fun retry() {
         scope.launch {
             when (page.kind) {
-                TubeKind.SEARCH, TubeKind.TRENDING ->
+                TubeKind.SEARCH ->
                     state.openTubeSearchPage(page.key, page.title)
-                TubeKind.CHANNEL -> state.openTubeChannel(page.key)
+                TubeKind.CHANNEL -> {
+                    // Retry the tab the viewer was on, not the default one.
+                    val tab = page.tabs.firstOrNull { it.url == page.activeTab }
+                    if (tab != null) state.openTubeTab(tab, force = true)
+                    else state.openTubeChannel(page.key)
+                }
                 TubeKind.PLAYLIST -> state.openTubePlaylist(page.key)
                 TubeKind.KIOSK -> state.openTubeKiosk(page.key, page.title)
                 TubeKind.SUBSCRIPTIONS -> state.openTubeSubscriptions()
@@ -489,26 +509,33 @@ private fun TubePageView(
     // Reflects whether the channel on this page is followed on the box; flipped by the toggle.
     var subscribed by remember(page.channelId) { mutableStateOf(state.isTubeSubscribed(page.channelId)) }
 
+    // A new page takes focus on its Back button: the list may still be loading,
+    // and leaving nothing focused drops the viewer on the top nav instead.
+    val backFocus = remember { FocusRequester() }
+    LaunchedEffect(page.kind, page.key, page.activeTab) {
+        runCatching { backFocus.requestFocus() }
+    }
+
     Column(Modifier.fillMaxSize()) {
         Row(
-            Modifier.fillMaxWidth().height(56.dp),
+            Modifier.fillMaxWidth().height(Overlay.row),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            BackButton({ state.closeTubePage() })
-            Spacer(Modifier.width(10.dp))
+            BackButton({ state.closeTubePage() }, Modifier.focusRequester(backFocus))
+            Spacer(Modifier.width(Space.xs))
             Column(Modifier.weight(1f)) {
                 Txt(page.title.uppercase(), cond(22.sp, MaterialTheme.colorScheme.onSurface, 2.6.sp), maxLines = 1)
                 if (page.subtitle.isNotBlank()) {
-                    Txt(page.subtitle, slab(9.sp, MaterialTheme.colorScheme.muted, 1.4.sp), maxLines = 1)
+                    Txt(page.subtitle, body(12.sp, MaterialTheme.colorScheme.muted), maxLines = 1)
                 }
             }
             if (page.items.isNotEmpty()) {
-                Txt("${page.items.size} TITLES", slab(10.sp, MaterialTheme.colorScheme.onSurfaceVariant, 1.5.sp), maxLines = 1)
-                Spacer(Modifier.width(10.dp))
+                Txt(stringResource(R.string.tube_titles_count, page.items.size), labelCaps(12.sp, MaterialTheme.colorScheme.onSurfaceVariant), maxLines = 1)
+                Spacer(Modifier.width(Space.xs))
             }
             if (page.kind == TubeKind.CHANNEL && page.channelId.isNotBlank()) {
                 GhostButton(
-                    if (subscribed) "Subscribed" else "Subscribe",
+                    if (subscribed) stringResource(R.string.tube_subscribed) else stringResource(R.string.tube_subscribe),
                     { scope.launch { subscribed = state.toggleTubeSubscription() } },
                     glyph = if (subscribed) Glyph.Check else Glyph.Plus,
                 )
@@ -517,16 +544,18 @@ private fun TubePageView(
             if (page.kind == TubeKind.SUBSCRIPTIONS) {
                 if (state.tubeSignedIn) {
                     GhostButton(
-                        "Sign out",
+                        stringResource(R.string.tube_sign_out),
                         { scope.launch { state.signOutTube(); state.openTubeSubscriptions() } },
                         glyph = Glyph.Close,
                     )
                 } else {
-                    GhostButton("Sign in", { scope.launch { state.openTubeSignIn() } }, glyph = Glyph.Check)
+                    GhostButton(stringResource(R.string.tube_sign_in), { scope.launch { state.openTubeSignIn() } }, glyph = Glyph.Check)
                 }
                 Spacer(Modifier.width(8.dp))
             }
-            GhostButton("Open on YouTube", { onOpenUrl(pageUrl(page)) }, glyph = Glyph.Broadcast)
+            if (page.kind != TubeKind.SIGN_IN) {
+                GhostButton(stringResource(R.string.tube_action_open), { onOpenUrl(pageUrl(page)) }, glyph = Glyph.Broadcast)
+            }
         }
 
         if (page.kind == TubeKind.SIGN_IN) {
@@ -557,24 +586,31 @@ private fun TubePageView(
                 page.items.isEmpty() && state.tubePageLoading -> Box(
                     Modifier.fillMaxSize(),
                     contentAlignment = Alignment.Center,
-                ) { PlayerSpinner() }
+                ) {
+                    LoadingPanel(
+                        title = page.title.uppercase(),
+                        source = stringResource(R.string.tube_source),
+                        onRetry = { retry() },
+                        onBack = { state.closeTubePage() },
+                    )
+                }
                 page.items.isEmpty() && state.tubePageError != null -> EmptyPanel(
-                    title = "Page Unavailable",
+                    title = stringResource(R.string.tube_page_unavailable),
                     message = state.tubePageError.orEmpty(),
-                    action = "Try again",
+                    action = stringResource(R.string.tube_action_try_again),
                     onAction = { retry() },
                 )
                 page.items.isEmpty() -> EmptyPanel(
-                    title = "No Videos Available",
-                    message = "This page does not currently have any public videos.",
-                    action = "Back",
+                    title = stringResource(R.string.tube_empty_title),
+                    message = stringResource(R.string.tube_page_empty_message),
+                    action = stringResource(R.string.tube_action_back),
                     onAction = { state.closeTubePage() },
                 )
                 else -> LazyColumn(
                     Modifier.fillMaxSize(),
                     state = listState,
                     verticalArrangement = Arrangement.spacedBy(TvLayout.shelfRowSpacing),
-                    contentPadding = PaddingValues(bottom = TvLayout.shelfEndPadding),
+                    contentPadding = PaddingValues(start = Space.xs, end = Space.xs, top = Space.xxs, bottom = TvLayout.shelfEndPadding),
                 ) {
                     items(page.items.distinctBy(::itemKey), key = { itemKey(it) }) { item ->
                         when (item) {
@@ -599,7 +635,7 @@ private fun TubePageView(
                                 horizontalArrangement = Arrangement.Center,
                             ) {
                                 PrimaryButton(
-                                    if (state.tubePageLoading) "Loading..." else "More",
+                                    if (state.tubePageLoading) stringResource(R.string.tube_loading_more) else stringResource(R.string.tube_more),
                                     { scope.launch { state.moreTube() } },
                                     glyph = if (state.tubePageLoading) Glyph.Refresh else Glyph.Plus,
                                 )
@@ -613,13 +649,12 @@ private fun TubePageView(
 }
 
 /**
- * Sign-in needs a Google account, which AUSSIE never asks for. The button checks
- * that YouTube answers, then hands the viewer to the official app. A failed
- * check keeps the viewer here with a retry.
+ * Sign-in never asks for a password. AUSSIE shows the code Google minted for
+ * this TV and waits for the viewer to approve it on a phone; the poll keeps
+ * running when focus moves, and stops when the panel leaves or the grant lands.
  */
 @Composable
 private fun SignInPanel(state: AppState, onOpen: () -> Unit) {
-    val scope = rememberCoroutineScope()
     val device = state.tubeDevice
     val status = state.tubeAuthStatus
     val startFocus = remember { FocusRequester() }
@@ -645,83 +680,78 @@ private fun SignInPanel(state: AppState, onOpen: () -> Unit) {
         Modifier
             .fillMaxSize()
             .verticalScroll(rememberScrollState())
-            .padding(top = 4.dp, bottom = 12.dp),
+            .padding(horizontal = Space.xs, vertical = Space.sm),
     ) {
-        Txt("SIGN IN TO YOUTUBE", display(32.sp, MaterialTheme.colorScheme.onSurface, 1.sp), maxLines = 1)
-        Spacer(Modifier.height(8.dp))
+        Txt(stringResource(R.string.tube_sign_in_title), display(30.sp, MaterialTheme.colorScheme.onSurface, 1.sp), maxLines = 1)
+        Spacer(Modifier.height(Space.xxs))
         Txt(
-            "Scan the QR code, or open the address below and enter the code. " +
-                "You will sign in on Google's website. AUSSIE does not access your password. " +
-                "Search and browsing are available without signing in.",
-            body(18.sp, MaterialTheme.colorScheme.onSurfaceVariant),
-            Modifier.fillMaxWidth(0.82f),
-            maxLines = 4,
+            stringResource(R.string.tube_sign_in_body),
+            body(16.sp, MaterialTheme.colorScheme.onSurfaceVariant),
+            Modifier.fillMaxWidth(0.78f),
+            maxLines = 2,
         )
-        Spacer(Modifier.height(14.dp))
+        Spacer(Modifier.height(Space.xs))
         Row(
-            horizontalArrangement = Arrangement.spacedBy(20.dp),
-            verticalAlignment = Alignment.Top,
+            horizontalArrangement = Arrangement.spacedBy(Space.md),
+            verticalAlignment = Alignment.CenterVertically,
         ) {
             Box(
                 Modifier
-                    .width(188.dp)
-                    .height(188.dp)
+                    .width(150.dp)
+                    .height(150.dp)
                     .clip(RoundedCornerShape(Radii.md))
-                    .background(Color.White)
-                    .padding(8.dp),
+                    .background(PlayerPaper)
+                    .padding(6.dp),
                 contentAlignment = Alignment.Center,
             ) {
-                if (qr != null) {
+                val qrImage = qr
+                if (qrImage != null) {
                     Image(
-                        bitmap = qr!!,
-                        contentDescription = "YouTube sign-in QR code",
+                        bitmap = qrImage,
+                        contentDescription = stringResource(R.string.tube_qr_description),
                         modifier = Modifier.fillMaxSize(),
                     )
-                } else {
-                    Txt("QR", cond(18.sp, Color.Black.copy(alpha = 0.45f), 2.sp), maxLines = 1)
                 }
             }
-            Column(Modifier.weight(1f).padding(top = 4.dp)) {
+            Column(Modifier.weight(1f)) {
                 if (device != null) {
-                    Txt(
-                        "GO TO",
-                        slab(10.sp, MaterialTheme.colorScheme.muted, 1.8.sp),
-                        maxLines = 1,
-                    )
-                    Spacer(Modifier.height(4.dp))
-                    Txt(
-                        device.verifyUrl.removePrefix("https://").removePrefix("www."),
-                        cond(28.sp, MaterialTheme.colorScheme.onSurface, 1.sp),
-                        maxLines = 1,
-                    )
-                    if (device.userCode.isNotBlank()) {
-                        Spacer(Modifier.height(12.dp))
-                        Txt(
-                            "CODE",
-                            slab(10.sp, MaterialTheme.colorScheme.muted, 1.8.sp),
-                            maxLines = 1,
-                        )
-                        Spacer(Modifier.height(4.dp))
-                        Txt(device.userCode, display(48.sp, MaterialTheme.colorScheme.primary, 6.sp), maxLines = 1)
+                    Row(verticalAlignment = Alignment.Bottom) {
+                        Column(Modifier.weight(1f)) {
+                            Txt(stringResource(R.string.tube_go_to), labelCaps(12.sp, MaterialTheme.colorScheme.muted), maxLines = 1)
+                            Spacer(Modifier.height(2.dp))
+                            Txt(
+                                device.verifyUrl.removePrefix("https://").removePrefix("www."),
+                                cond(24.sp, MaterialTheme.colorScheme.onSurface, 1.sp),
+                                maxLines = 1,
+                            )
+                        }
+                        if (device.userCode.isNotBlank()) {
+                            Spacer(Modifier.width(Space.sm))
+                            Column {
+                                Txt(stringResource(R.string.tube_code), labelCaps(12.sp, MaterialTheme.colorScheme.muted), maxLines = 1)
+                                Spacer(Modifier.height(2.dp))
+                                Txt(device.userCode, display(40.sp, MaterialTheme.colorScheme.primary, 5.sp), maxLines = 1)
+                            }
+                        }
                     }
                 } else {
-                    Txt("Starting sign-in...", body(20.sp, MaterialTheme.colorScheme.onSurfaceVariant), maxLines = 1)
+                    Txt(stringResource(R.string.tube_starting), body(18.sp, MaterialTheme.colorScheme.onSurfaceVariant), maxLines = 1)
                 }
                 if (!status.isNullOrBlank()) {
-                    Spacer(Modifier.height(12.dp))
-                    Txt(status, body(15.sp, MaterialTheme.colorScheme.muted), maxLines = 4)
+                    Spacer(Modifier.height(Space.xs))
+                    Txt(status, body(14.sp, MaterialTheme.colorScheme.muted), maxLines = 2)
+                }
+                Spacer(Modifier.height(Space.xs))
+                Row(horizontalArrangement = Arrangement.spacedBy(Space.xs)) {
+                    PrimaryButton(
+                        stringResource(R.string.tube_start_over),
+                        { state.startTubeSignIn() },
+                        modifier = Modifier.focusRequester(startFocus),
+                        glyph = Glyph.Refresh,
+                    )
+                    GhostButton(stringResource(R.string.tube_open_youtube), onOpen, glyph = Glyph.Broadcast)
                 }
             }
-        }
-        Spacer(Modifier.height(14.dp))
-        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-            PrimaryButton(
-                "Start over",
-                { scope.launch { state.startTubeSignIn() } },
-                modifier = Modifier.focusRequester(startFocus),
-                glyph = Glyph.Refresh,
-            )
-            GhostButton("Open YouTube", onOpen, glyph = Glyph.Broadcast)
         }
     }
 }
@@ -731,10 +761,10 @@ private fun ListingVideoRow(video: YouTubeVideo, onClick: () -> Unit) {
     Focusable(
         modifier = Modifier.fillMaxWidth().height(108.dp),
         shape = RoundedCornerShape(Radii.lg),
-        background = Color.Black.copy(alpha = 0.30f),
+        background = MaterialTheme.colorScheme.scrim.copy(alpha = 0.32f),
         baseBorder = Color.Transparent,
-        focusBorder = MaterialTheme.colorScheme.onSurface,
-        scaleTo = 1.02f,
+        focusBorder = MaterialTheme.colorScheme.focus,
+        scaleTo = FocusScale.row,
         onClick = onClick,
     ) {
         Row(Modifier.fillMaxSize()) {
@@ -771,10 +801,10 @@ private fun ShelfRow(item: TubeItem.Shelf, onClick: () -> Unit) {
     Focusable(
         modifier = Modifier.fillMaxWidth().height(108.dp),
         shape = RoundedCornerShape(Radii.lg),
-        background = Color.Black.copy(alpha = 0.34f),
+        background = MaterialTheme.colorScheme.scrim.copy(alpha = 0.32f),
         baseBorder = Color.Transparent,
-        focusBorder = MaterialTheme.colorScheme.onSurface,
-        scaleTo = 1.02f,
+        focusBorder = MaterialTheme.colorScheme.focus,
+        scaleTo = FocusScale.row,
         onClick = onClick,
     ) {
         Row(Modifier.fillMaxSize()) {
@@ -787,7 +817,7 @@ private fun ShelfRow(item: TubeItem.Shelf, onClick: () -> Unit) {
                 )
                 Box(
                     Modifier.fillMaxSize().background(
-                        Brush.verticalGradient(listOf(Color.Transparent, Color.Black.copy(alpha = 0.6f)))
+                        Brush.verticalGradient(listOf(Color.Transparent, MaterialTheme.colorScheme.scrim.copy(alpha = 0.6f)))
                     )
                 )
             }
@@ -797,7 +827,7 @@ private fun ShelfRow(item: TubeItem.Shelf, onClick: () -> Unit) {
             ) {
                 Txt(item.title, body(18.sp, MaterialTheme.colorScheme.onSurface).copy(fontWeight = FontWeight.Medium), maxLines = 2)
                 Spacer(Modifier.height(4.dp))
-                Txt(item.line, slab(9.sp, MaterialTheme.colorScheme.primary, 1.4.sp), maxLines = 1)
+                Txt(item.line, labelCaps(12.sp, MaterialTheme.colorScheme.primary), maxLines = 1)
             }
             Box(Modifier.width(48.dp).fillMaxHeight(), contentAlignment = Alignment.Center) {
                 GlyphIcon(if (item.channel) Glyph.Apps else Glyph.Arrow, 24.dp, MaterialTheme.colorScheme.primary)
@@ -813,7 +843,7 @@ private fun itemKey(item: TubeItem): String = when (item) {
 
 private fun pageUrl(page: TubePage): String = when {
     page.key.startsWith("http://") || page.key.startsWith("https://") -> page.key
-    page.kind == TubeKind.SEARCH || page.kind == TubeKind.TRENDING ->
+    page.kind == TubeKind.SEARCH ->
         "https://www.youtube.com/results?search_query=" + Uri.encode(page.key)
     // A kiosk page hands the official app the tab it shows, not the home page.
     page.kind == TubeKind.KIOSK -> when (page.key) {
@@ -843,8 +873,8 @@ private fun VideoRow(row: YouTubeRow, onPlay: (YouTubeVideo) -> Unit) {
                 contentPadding = PaddingValues(
                     start = CARD_PIVOT,
                     end = CARD_PIVOT,
-                    top = TvLayout.shelfTopPadding,
-                    bottom = TvLayout.shelfBottomPadding,
+                    top = Space.xs,
+                    bottom = Space.xs,
                 ),
             ) {
                 items(row.items.distinctBy { it.videoId }, key = { it.videoId }) { video ->
@@ -865,7 +895,7 @@ private fun RowHeader(title: String) {
     ) {
         Txt(
             title,
-            body(19.sp, TUBE_WHITE).copy(fontWeight = FontWeight.SemiBold),
+            body(19.sp, MaterialTheme.colorScheme.onSurface).copy(fontWeight = FontWeight.SemiBold),
             maxLines = 1,
         )
     }
@@ -882,11 +912,11 @@ private fun VideoCard(video: YouTubeVideo, modifier: Modifier = Modifier, onClic
     Column(modifier) {
         Focusable(
             modifier = Modifier.fillMaxWidth().aspectRatio(16f / 9f),
-            shape = RoundedCornerShape(Radii.xl),
-            background = Color.White.copy(alpha = 0.06f),
+            shape = RoundedCornerShape(Radii.md),
+            background = MaterialTheme.colorScheme.outlineVariant,
             baseBorder = Color.Transparent,
-            focusBorder = TUBE_WHITE,
-            scaleTo = 1.04f,
+            focusBorder = MaterialTheme.colorScheme.focus,
+            scaleTo = FocusScale.card,
             onFocus = { focused = it },
             onClick = onClick,
         ) {
@@ -902,7 +932,7 @@ private fun VideoCard(video: YouTubeVideo, modifier: Modifier = Modifier, onClic
         Column(Modifier.padding(horizontal = 2.dp)) {
             Txt(
                 video.title,
-                body(14.sp, if (focused) Color.White else MaterialTheme.colorScheme.onSurface)
+                body(14.sp, if (focused) MaterialTheme.colorScheme.focus else MaterialTheme.colorScheme.onSurface)
                     .copy(fontWeight = FontWeight.Medium, lineHeight = 18.sp),
                 maxLines = 2,
             )
@@ -917,36 +947,29 @@ private fun VideoCard(video: YouTubeVideo, modifier: Modifier = Modifier, onClic
     }
 }
 
-/** The player's plain spinner, so a video that is resolving looks the same here. */
+/** Resolving a stream: one focusable action, so the D-pad cannot roam behind it. */
 @Composable
-private fun ResolvingOverlay(title: String) {
+fun ResolvingOverlay(title: String, onCancel: () -> Unit) {
+    val focus = remember { FocusRequester() }
+    LaunchedEffect(Unit) { runCatching { focus.requestFocus() } }
+    BackHandler { onCancel() }
     Box(
-        Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.74f)),
+        Modifier
+            .fillMaxSize()
+            .background(MaterialTheme.colorScheme.scrim.copy(alpha = 0.74f)),
         contentAlignment = Alignment.Center,
     ) {
         Column(
-            Modifier.widthIn(max = 720.dp).padding(horizontal = Overlay.edgeH),
+            Modifier.widthIn(max = 720.dp).padding(horizontal = Space.lg),
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
             PlayerSpinner(size = 44.dp)
             Spacer(Modifier.height(Overlay.pad))
-            Txt(title, body(17.sp, PAPER), maxLines = 2)
+            Txt(title, body(17.sp, MaterialTheme.colorScheme.onSurface), maxLines = 2)
             Spacer(Modifier.height(Space.xxs))
-            Txt("Preparing stream...", cond(12.sp, PAPER_DIM, 2.sp), maxLines = 1)
+            Txt(stringResource(R.string.tube_preparing), cond(12.sp, MaterialTheme.colorScheme.onSurfaceVariant, 2.sp), maxLines = 1)
+            Spacer(Modifier.height(Overlay.gap))
+            GhostButton(stringResource(R.string.tube_cancel), onCancel, Modifier.focusRequester(focus), glyph = Glyph.Close)
         }
     }
-}
-
-private val YT_QUERY_PREFIX = Regex("""(?i)^\s*(youtube|yt)\b""")
-
-/** "youtube cats" is a routing hint, not part of the search. */
-private fun cleanedQuery(raw: String): String {
-    val base = SearchText.searchPhrase(raw)
-    return base.replace(YT_QUERY_PREFIX, "").trim().ifBlank { base }
-}
-
-private fun looksLikeLink(raw: String): Boolean {
-    val text = raw.trim()
-    return text.startsWith("@") || text.startsWith("http://") || text.startsWith("https://") ||
-        text.contains("youtube.com", true) || text.contains("youtu.be", true)
 }

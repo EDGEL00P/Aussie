@@ -1,0 +1,33 @@
+{
+  "$schema": "https://opencode.ai/config.json",
+  // Deterministic HOLD layer for the "Ask first" rules in AGENTS.md, plus
+  // destructive-command holds. Last matching rule wins. The content-aware
+  // "Never" rules (test weakening, hex colours, secrets, new XML layouts,
+  // cleartext) and the scope-drift nudge live in .opencode/plugins/gate.ts;
+  // set AUSSIE_GATE=off to disable that half.
+  "permissions": [
+    // Ask first: changing the manifest contract (HOME, LEANBACK_LAUNCHER, singleTask, ...)
+    { "action": "edit", "resource": "**/AndroidManifest.xml", "effect": "ask" },
+    // Ask first: touching playback
+    { "action": "edit", "resource": "**/PlayerMedia3.kt", "effect": "ask" },
+    { "action": "edit", "resource": "**/MediaSessionBridge.kt", "effect": "ask" },
+    // Ask first: adding a third-party dependency (and the lint gate lives here)
+    { "action": "edit", "resource": "**/app/build.gradle.kts", "effect": "ask" },
+    // Self-protection: editing the gate or its policy requires a human
+    { "action": "edit", "resource": "**/.opencode/plugins/**", "effect": "ask" },
+    { "action": "edit", "resource": "**/opencode.jsonc", "effect": "ask" },
+    // Keystores are private signing material
+    { "action": "read", "resource": "**/*.keystore", "effect": "ask" },
+    { "action": "read", "resource": "**/*.jks", "effect": "ask" },
+    // Destructive / irreversible commands need a human decision
+    { "action": "shell", "resource": "rm -rf *", "effect": "ask" },
+    { "action": "shell", "resource": "Remove-Item*-Recurse*", "effect": "ask" },
+    { "action": "shell", "resource": "git reset --hard*", "effect": "ask" },
+    { "action": "shell", "resource": "git clean*", "effect": "ask" },
+    { "action": "shell", "resource": "git push --force*", "effect": "ask" },
+    { "action": "shell", "resource": "git checkout -- *", "effect": "ask" },
+    { "action": "shell", "resource": "git restore *", "effect": "ask" },
+    { "action": "shell", "resource": "adb uninstall *", "effect": "ask" },
+    { "action": "shell", "resource": "adb shell pm clear *", "effect": "ask" },
+  ],
+}

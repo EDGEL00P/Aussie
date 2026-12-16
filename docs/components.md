@@ -72,7 +72,7 @@ for 200 ms reads as a flicker.
 |---|---|
 | `RemoteImage(url, label, fallbackUrl, maxPx)` | An LRU-cached remote image with an initials fallback |
 | `ArtPlate()` | The plate behind artwork that has not loaded: theme gradient and one warm light |
-| `Backdrop(wallpaper)` | What sits behind every screen: the wallpaper or the theme photograph, with two scrims |
+| `Backdrop()` | What sits behind every screen: the flat theme background |
 | `teamTint(hex)`, `readable(colour)`, `monogram(name)` | Club colour lifted until it reads, and three-letter crest initials |
 
 A missing image must go through `RemoteImage` or `ArtPlate`. A plain `Image` with no fallback
@@ -128,5 +128,5 @@ The visual reasons are in `DESIGN.md`. The Kotlin rules are in `STYLE.md`.
 ## Read next
 
 - [DESIGN.md](../DESIGN.md) for the values
-- [MOOD.md](../MOOD.md) for the feel
+- [../DESIGN.md](../DESIGN.md) for the feel
 - [STYLE.md](../STYLE.md) for the code rules

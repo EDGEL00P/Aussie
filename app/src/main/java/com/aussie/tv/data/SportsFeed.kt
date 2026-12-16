@@ -1,6 +1,8 @@
 package com.aussie.tv.data
 
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
@@ -134,6 +136,7 @@ object SportsFeed {
         val detail: String,
         val venue: String?,
         val broadcast: String?,
+        val broadcasts: List<String> = emptyList(),
         val home: Team,
         val away: Team,
         val odds: Odds?,
@@ -225,6 +228,7 @@ object SportsFeed {
         "saudi-pro-league" to "soccer/ksa.1",
         "j1-league" to "soccer/jpn.1",
         "csl" to "soccer/chn.1",
+        "isl" to "soccer/ind.1",
         "fifa-world-cup" to "soccer/fifa.world",
         "euro" to "soccer/uefa.euro",
         "copa-america" to "soccer/conmebol.america",
@@ -286,6 +290,8 @@ object SportsFeed {
 
     private val scoreCache = java.util.concurrent.ConcurrentHashMap<String, List<Match>>()
     private val scoreStamps = java.util.concurrent.ConcurrentHashMap<String, Long>()
+    private val scoreLocks = java.util.concurrent.ConcurrentHashMap<String, kotlinx.coroutines.sync.Mutex>()
+    private val boardLocks = java.util.concurrent.ConcurrentHashMap<String, kotlinx.coroutines.sync.Mutex>()
 
     /**
      * Scoreboard only: one request per league, with no table and no summary.
@@ -296,18 +302,27 @@ object SportsFeed {
         if (!force && stamp != null && System.currentTimeMillis() - stamp < TTL_MS) {
             return scoreCache[league.key].orEmpty()
         }
-        val matches = withContext(Dispatchers.IO) {
-            val feed = FEEDS[league.key]
-            if (feed != null) {
-                parseScoreboard(JSONObject(Net.get("$BASE/$feed/scoreboard", timeoutMs = 15_000)))
-            } else {
-                val tsdb = TSDB_FEEDS[league.key] ?: return@withContext emptyList()
-                parseTsdbMatches(tsdb)
+        val lock = scoreLocks.computeIfAbsent(league.key) { kotlinx.coroutines.sync.Mutex() }
+        return lock.withLock {
+            val recheck = scoreStamps[league.key]
+            if (!force && recheck != null && System.currentTimeMillis() - recheck < TTL_MS) {
+                return@withLock scoreCache[league.key].orEmpty()
             }
+            val matches = withContext(Dispatchers.IO) {
+                val feed = FEEDS[league.key]
+                if (feed != null) {
+                    parseScoreboard(JSONObject(Net.get("$BASE/$feed/scoreboard", timeoutMs = 15_000)))
+                } else {
+                    val tsdb = TSDB_FEEDS[league.key] ?: return@withContext emptyList()
+                    parseTsdbMatches(tsdb)
+                }
+            }
+            // Cache an empty scoreboard too: an off-season league must not
+            // send the same request again on every call.
+            scoreCache[league.key] = matches
+            scoreStamps[league.key] = System.currentTimeMillis()
+            matches
         }
-        scoreCache[league.key] = matches
-        scoreStamps[league.key] = System.currentTimeMillis()
-        return matches
     }
 
     suspend fun board(league: SportsEngine.League, force: Boolean = false): Board {
@@ -315,22 +330,32 @@ object SportsFeed {
         val tsdb = TSDB_FEEDS[league.key]
         if (feed == null && tsdb == null) throw IOException("No live data for ${league.name}.")
         if (!force && isFresh(league.key)) cache[league.key]?.let { return it }
-        val loaded = if (feed != null) fetchEspn(league, feed) else fetchTsdb(league, tsdb!!)
-        cache[league.key] = loaded
-        stamps[league.key] = System.currentTimeMillis()
-        return loaded
+        val lock = boardLocks.computeIfAbsent(league.key) { kotlinx.coroutines.sync.Mutex() }
+        return lock.withLock {
+            if (!force && isFresh(league.key)) cache[league.key]?.let { return@withLock it }
+            val loaded = if (feed != null) fetchEspn(league, feed) else fetchTsdb(league, tsdb ?: throw IOException("TSDB feed missing"))
+            // Keep an empty board for the whole TTL, as a full one is kept.
+            cache[league.key] = loaded
+            stamps[league.key] = System.currentTimeMillis()
+            loaded
+        }
     }
 
     private suspend fun fetchEspn(league: SportsEngine.League, feed: String): Board = withContext(Dispatchers.IO) {
-        val scoreboard = JSONObject(Net.get("$BASE/$feed/scoreboard", timeoutMs = 15_000))
+        val (scoreboard, standings) = kotlinx.coroutines.coroutineScope {
+            val sb = async { JSONObject(Net.get("$BASE/$feed/scoreboard", timeoutMs = 15_000)) }
+            val st = async {
+                attempt {
+                    parseStandings(JSONObject(Net.get("$TABLE/$feed/standings", timeoutMs = 15_000)))
+                }.getOrDefault(emptyList())
+            }
+            sb.await() to st.await()
+        }
         val matches = parseScoreboard(scoreboard).toMutableList()
-        val standings = attempt {
-            parseStandings(JSONObject(Net.get("$TABLE/$feed/standings", timeoutMs = 15_000)))
-        }.getOrDefault(emptyList())
         val featuredIndex = matches.indexOfFirst { it.state == "in" }
             .takeIf { it >= 0 }
             ?: matches.indexOfFirst { it.state == "pre" }.takeIf { it >= 0 }
-            ?: matches.indexOfFirst { it.state == "post" }
+            ?: matches.indexOfFirst { it.state == "post" }.takeIf { it >= 0 }
             ?: -1
         // Racing, golf, tennis and MMA are athlete sports. Their summary endpoint
         // answers 404, so the match is left as the scoreboard describes it.
@@ -360,7 +385,7 @@ object SportsFeed {
         val featuredIndex = matches.indexOfFirst { it.state == "in" }
             .takeIf { it >= 0 }
             ?: matches.indexOfFirst { it.state == "pre" }.takeIf { it >= 0 }
-            ?: matches.indexOfFirst { it.state == "post" }
+            ?: matches.indexOfFirst { it.state == "post" }.takeIf { it >= 0 }
             ?: -1
         Board(
             leagueKey = league.key,
@@ -485,9 +510,12 @@ object SportsFeed {
                 if (entry.str("homeAway") == "home") home = team
                 else if (entry.str("homeAway") == "away") away = team
             }
+            // A duel needs exactly two sides. An F1 session sends 22 drivers and
+            // a golf field 100+ players, all without a home/away tag; those must
+            // not become a two-team match. A tennis match sends two.
+            if ((home == null || away == null) && competitors.length() != 2) return
             val homeTeam = home ?: fallback.getOrNull(0)?.copy(home = true) ?: return
-            val awayTeam = away ?: fallback.firstOrNull { it !== homeTeam && it.id != homeTeam.id }?.copy(home = false)
-                ?: fallback.getOrNull(1)?.copy(home = false) ?: return
+            val awayTeam = away ?: fallback.firstOrNull { it.id != homeTeam.id }?.copy(home = false) ?: return
             val status = comp.optJSONObject("status") ?: event.optJSONObject("status")
             val statusType = status?.optJSONObject("type")
             val state = statusType?.str("state").orEmpty().ifBlank { "pre" }
@@ -504,8 +532,8 @@ object SportsFeed {
                     state = state,
                     detail = detail,
                     venue = comp.optJSONObject("venue")?.strOrNull("fullName"),
-                    broadcast = comp.optJSONArray("broadcasts")?.optJSONObject(0)
-                        ?.optJSONArray("names")?.strOrNull(0),
+                    broadcast = parseBroadcasts(comp).firstOrNull(),
+                    broadcasts = parseBroadcasts(comp),
                     home = homeTeam,
                     away = awayTeam,
                     odds = parseOdds(comp),
@@ -534,6 +562,29 @@ object SportsFeed {
         return out.distinctBy { it.id }.sortedBy { it.start }
     }
 
+    /** Extract all broadcast network names from ESPN's broadcasts[] and geoBroadcasts[]. */
+    private fun parseBroadcasts(comp: JSONObject): List<String> {
+        val out = LinkedHashSet<String>()
+        val broadcasts = comp.optJSONArray("broadcasts")
+        if (broadcasts != null) {
+            for (i in 0 until broadcasts.length()) {
+                val names = broadcasts.optJSONObject(i)?.optJSONArray("names") ?: continue
+                for (j in 0 until names.length()) {
+                    names.strOrNull(j)?.trim()?.takeIf { it.isNotEmpty() }?.let(out::add)
+                }
+            }
+        }
+        val geo = comp.optJSONArray("geoBroadcasts")
+        if (geo != null) {
+            for (i in 0 until geo.length()) {
+                val shortName = geo.optJSONObject(i)?.optJSONObject("media")?.strOrNull("shortName")
+                    ?.trim()?.takeIf { it.isNotEmpty() }
+                if (shortName != null) out.add(shortName)
+            }
+        }
+        return out.toList()
+    }
+
     private fun parseTeam(entry: JSONObject): Team? {
         val team = entry.optJSONObject("team")
         val athlete = if (team == null) entry.optJSONObject("athlete") else null
@@ -550,13 +601,14 @@ object SportsFeed {
             is Number -> scoreRaw.toInt()
             is String -> scoreRaw.toIntOrNull()
             is JSONObject -> scoreRaw.str("displayValue").toIntOrNull() ?: scoreRaw.optInt("value", Int.MIN_VALUE).takeIf { it != Int.MIN_VALUE }
+            null -> null
             else -> null
         }
         return Team(
             id = src.str("id").ifBlank { entry.str("id") },
             name = name,
             abbr = src.strOrNull("abbreviation")
-                ?: src.str("shortDisplayName").ifBlank { name }.take(4).uppercase(Locale.US),
+                ?: src.str("shortDisplayName").ifBlank { name }.trim().take(3).uppercase(Locale.US),
             logo = logo,
             color = src.str("color").trim()
                 .takeIf { it.length == 6 && it.all(Char::isLetterOrDigit) },
@@ -577,9 +629,14 @@ object SportsFeed {
             provider = o.optJSONObject("provider")?.str("name").orEmpty(),
             line = o.strOrNull("details"),
             overUnder = if (ou.isNaN()) null else ou,
-            homeMoney = home?.optInt("moneyLine")?.takeIf { it != 0 },
-            awayMoney = away?.optInt("moneyLine")?.takeIf { it != 0 },
+            homeMoney = moneyLine(home),
+            awayMoney = moneyLine(away),
         )
+    }
+
+    /** A moneyline can arrive as a number or as a string such as "-110". */
+    private fun moneyLine(o: JSONObject?): Int? = o?.let {
+        it.strOrNull("moneyLine")?.toIntOrNull() ?: it.optInt("moneyLine", 0).takeIf { v -> v != 0 }
     }
 
     /** Adds the detail only the summary endpoint carries. */
@@ -795,19 +852,26 @@ object SportsFeed {
     private fun isoMillis(value: String): Long {
         val text = value.trim()
         if (text.isEmpty()) return 0L
-        val withSeconds = if (text.length == 17 && text.endsWith("Z")) {
+        var normalized = if (text.length == 17 && text.endsWith("Z")) {
             text.dropLast(1) + ":00Z"
+        } else if (text.length == 16 && text[10] == 'T') {
+            "$text:00"
         } else text
-        runCatching { return java.time.OffsetDateTime.parse(withSeconds).toInstant().toEpochMilli() }
-        runCatching { return Instant.parse(withSeconds).toEpochMilli() }
-        val hasZone = withSeconds.endsWith("Z", true) || ISO_ZONE_RE.containsMatchIn(withSeconds)
+        // Convert compact numeric offsets like +0000 / -0500 to +00:00 / -05:00 for OffsetDateTime.
+        normalized = COMPACT_OFFSET_RE.replace(normalized) { m ->
+            "${m.groupValues[1]}${m.groupValues[2]}:${m.groupValues[3]}"
+        }
+        runCatching { return java.time.OffsetDateTime.parse(normalized).toInstant().toEpochMilli() }
+        runCatching { return Instant.parse(normalized).toEpochMilli() }
+        val hasZone = normalized.endsWith("Z", true) || ISO_ZONE_RE.containsMatchIn(normalized)
         if (!hasZone) {
-            runCatching { return Instant.parse("${withSeconds}Z").toEpochMilli() }
+            runCatching { return Instant.parse("${normalized}Z").toEpochMilli() }
         }
         return 0L
     }
 
     private val ISO_ZONE_RE = Regex("""[+-]\d{2}:?\d{2}$""")
+    private val COMPACT_OFFSET_RE = Regex("""([+-])(\d{2})(\d{2})$""")
 
     private fun parseTeamStats(box: JSONObject?, match: Match): List<Stat> {
         val teams = box?.optJSONArray("teams") ?: return emptyList()
@@ -817,7 +881,7 @@ object SportsFeed {
         for (i in 0 until teams.length()) {
             val teamObj = teams.optJSONObject(i) ?: continue
             val isHome = teamObj.str("homeAway") == "home" ||
-                teamObj.optJSONObject("team")?.str("id") == match.home.id
+                (match.home.id.isNotBlank() && teamObj.optJSONObject("team")?.str("id") == match.home.id)
             val target = if (isHome) byHome else byAway
             val stats = teamObj.optJSONArray("statistics") ?: continue
             for (s in 0 until stats.length()) {
@@ -844,12 +908,16 @@ object SportsFeed {
     private fun parsePredictor(summary: JSONObject, match: Match): Predictor? {
         summary.optJSONObject("predictor")?.let { pred ->
             val homePct = pred.optJSONObject("homeTeam")?.optDouble("gameProjection", Double.NaN)
-                ?.takeUnless { it.isNaN() }
+                ?.takeIf { it.isFinite() }?.coerceIn(0.0, 100.0)
             val awayPct = pred.optJSONObject("awayTeam")?.optDouble("gameProjection", Double.NaN)
-                ?.takeUnless { it.isNaN() }
+                ?.takeIf { it.isFinite() }?.coerceIn(0.0, 100.0)
             if (homePct != null && awayPct != null) {
-                val draw = (100.0 - homePct - awayPct).coerceAtLeast(0.0)
-                return Predictor(homePct, awayPct, draw)
+                // Some feeds send each side as a share of 100, others as raw points.
+                val total = homePct + awayPct
+                val home = if (total > 100.0) homePct * 100.0 / total else homePct
+                val away = if (total > 100.0) awayPct * 100.0 / total else awayPct
+                val draw = (100.0 - home - away).coerceIn(0.0, 100.0)
+                return Predictor(home, away, draw)
             }
         }
         // winprobability array (last point)
@@ -894,6 +962,7 @@ object SportsFeed {
             val clock = when (clockObj) {
                 is JSONObject -> clockObj.str("displayValue")
                 is String -> clockObj
+                null -> ""
                 else -> ""
             }
             val periodObj = p.optJSONObject("period")
@@ -940,7 +1009,9 @@ object SportsFeed {
 
     private fun parseGameInfo(summary: JSONObject): GameInfo? {
         val gi = summary.optJSONObject("gameInfo") ?: return null
-        val attendance = gi.optInt("attendance", 0).takeIf { it > 0 }?.let { "%,d".format(Locale.US, it) }
+        val attendance = (gi.strOrNull("attendance") ?: gi.optInt("attendance", 0).takeIf { it > 0 }?.toString())
+            ?.filter { it.isDigit() }?.toLongOrNull()?.takeIf { it > 0 }
+            ?.let { "%,d".format(Locale.US, it) }
         val officials = ArrayList<String>()
         val off = gi.optJSONArray("officials")
         if (off != null) {
@@ -1031,8 +1102,8 @@ object SportsFeed {
                 val coord = p.optJSONObject("coordinate") ?: continue
                 val x = coord.optDouble("x", Double.NaN)
                 val y = coord.optDouble("y", Double.NaN)
-                if (x.isNaN() || y.isNaN() || kotlin.math.abs(x) > 10_000.0 || kotlin.math.abs(y) > 10_000.0) continue
-                val home = p.optJSONObject("team")?.str("id") == match.home.id || p.str("homeAway") == "home"
+                if (!x.isFinite() || !y.isFinite() || kotlin.math.abs(x) > 10_000.0 || kotlin.math.abs(y) > 10_000.0) continue
+                val home = (match.home.id.isNotBlank() && p.optJSONObject("team")?.str("id") == match.home.id) || p.str("homeAway") == "home"
                 val made = p.optBoolean("scoringPlay") || p.str("scoreValue").toIntOrNull()?.let { it > 0 } == true
                 val label = p.optJSONObject("type")?.strOrNull("text")
                 out.add(Shot(x, y, made, home, label))
@@ -1050,8 +1121,8 @@ object SportsFeed {
                     val p = key.optJSONObject(i) ?: continue
                     val x = p.optDouble("fieldPositionX", Double.NaN)
                     val y = p.optDouble("fieldPositionY", Double.NaN)
-                    if (x.isNaN() || y.isNaN()) continue
-                    val home = p.optJSONObject("team")?.str("id") == match.home.id || p.str("homeAway") == "home"
+                    if (!x.isFinite() || !y.isFinite()) continue
+                    val home = (match.home.id.isNotBlank() && p.optJSONObject("team")?.str("id") == match.home.id) || p.str("homeAway") == "home"
                     out.add(Shot(x, y, p.optBoolean("scoringPlay"), home, p.optJSONObject("type")?.strOrNull("text")))
                     if (out.size >= 80) break
                 }
@@ -1072,8 +1143,8 @@ object SportsFeed {
             provider = pick.optJSONObject("provider")?.str("name").orEmpty(),
             line = pick.strOrNull("details"),
             overUnder = if (ou.isNaN()) null else ou,
-            homeMoney = home?.optInt("moneyLine")?.takeIf { it != 0 },
-            awayMoney = away?.optInt("moneyLine")?.takeIf { it != 0 },
+            homeMoney = moneyLine(home),
+            awayMoney = moneyLine(away),
         )
     }
 }

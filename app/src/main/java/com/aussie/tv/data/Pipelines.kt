@@ -82,6 +82,49 @@ class Lane {
 }
 
 /**
+ * One rerun at a time, and a call that lands mid-run asks for exactly one rerun.
+ *
+ * A plain `if (loading) return` guard drops the newest request: the guide lands
+ * while the scoreboard is loading and the new leagues are never fetched. With a
+ * rerun gate the mid-flight caller registers one rerun (forced if it asked for
+ * force), and the running loop executes it when the current pass ends. Further
+ * calls while the rerun is pending collapse into that same rerun.
+ */
+class RerunGate {
+    @Volatile private var running = false
+    @Volatile private var rerun = false
+    @Volatile private var rerunForce = false
+
+    val busy: Boolean get() = running
+
+    /**
+     * Runs [body] now if the gate is free; a caller that lands mid-run registers
+     * one rerun and returns without running. The rerun loop ends when no caller
+     * asked again during the last pass. [body] defaults to nothing so a caller
+     * that only wants to flag a rerun can register and return.
+     */
+    suspend fun run(force: Boolean, body: suspend (force: Boolean) -> Unit = {}) {
+        if (running) {
+            rerun = true
+            if (force) rerunForce = true
+            return
+        }
+        running = true
+        try {
+            var nextForce = force
+            do {
+                rerun = false
+                rerunForce = false
+                body(nextForce)
+                nextForce = rerunForce
+            } while (rerun)
+        } finally {
+            running = false
+        }
+    }
+}
+
+/**
  * Success/failure record for one pipeline, and when it is next due.
  *
  * A launcher runs for weeks, so data must age out on its own, and a Shield

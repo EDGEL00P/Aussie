@@ -81,24 +81,42 @@ data class MovieDetail(
 
 object OnDemandRepository {
 
-    private val seriesCache = ConcurrentHashMap<String, SeriesDetail>()
+    private data class Cached<T>(val atMs: Long, val value: T)
+    private const val DETAIL_TTL_MS = 30L * 60L * 1000L
+
+    private val seriesCache = ConcurrentHashMap<String, Cached<SeriesDetail>>()
     private val seriesLocks = ConcurrentHashMap<String, Mutex>()
-    private val movieCache = ConcurrentHashMap<String, MovieDetail>()
+    private val movieCache = ConcurrentHashMap<String, Cached<MovieDetail>>()
     private val movieLocks = ConcurrentHashMap<String, Mutex>()
+
+    fun invalidateCaches() {
+        seriesCache.clear()
+        movieCache.clear()
+    }
+
+    private fun <T> fresh(map: ConcurrentHashMap<String, Cached<T>>, key: String): T? {
+        val entry = map[key] ?: return null
+        if (System.currentTimeMillis() - entry.atMs > DETAIL_TTL_MS) {
+            map.remove(key)
+            return null
+        }
+        return entry.value
+    }
 
     private fun providerScope(prefs: Prefs): String =
         "${prefs.stalkerUrl.trim()}|${prefs.xtreamHost.trim()}|${prefs.xtreamUser.trim()}|${prefs.m3uUrl.trim()}"
 
-    private fun <V> putBounded(map: ConcurrentHashMap<String, V>, key: String, value: V, max: Int = 120) {
-        map[key] = value
+    private fun <V> putBounded(map: ConcurrentHashMap<String, Cached<V>>, key: String, value: V, max: Int = 120) {
+        map[key] = Cached(System.currentTimeMillis(), value)
         val excess = map.size - max
         if (excess > 0) {
-            val it = map.keys.iterator()
-            var removed = 0
-            while (it.hasNext() && removed < excess) {
-                val k = it.next()
-                if (k != key) { it.remove(); removed++ }
-            }
+            // The just-inserted key is never a victim, so equal timestamps (a burst
+            // in the same millisecond) cannot leave the map above its bound.
+            map.entries
+                .sortedBy { it.value.atMs }
+                .filter { it.key != key }
+                .take(excess)
+                .forEach { map.remove(it.key) }
         }
     }
 
@@ -154,7 +172,7 @@ object OnDemandRepository {
      */
     fun splitM3uSeries(movies: List<Channel>): Pair<List<Channel>, List<SeriesShow>> {
         val films = ArrayList<Channel>(movies.size)
-        val shows = LinkedHashMap<String, MutableList<Pair<Channel, SeriesEpisode>>>()
+        val shows = LinkedHashMap<Pair<String, String>, MutableList<Pair<Channel, SeriesEpisode>>>()
         for (item in movies) {
             val match = EPISODE.find(item.name)
             if (match == null) {
@@ -175,15 +193,15 @@ object OnDemandRepository {
                 image = item.logo,
                 headers = item.headers,
             )
-            shows.getOrPut("${item.group}|$show") { ArrayList() } += item to episode
+            shows.getOrPut(item.group to show) { ArrayList() } += item to episode
         }
         val series = shows.map { (key, list) ->
-            val first = list.first().first
+            val (group, showName) = key
             SeriesShow(
-                id = "ms:$key",
-                name = key.substringAfter('|'),
+                id = "ms:${group}|$showName",
+                name = showName,
                 cover = list.firstNotNullOfOrNull { it.first.logo },
-                group = first.group,
+                group = group,
                 episodes = list.map { it.second }
                     .distinctBy { it.season to it.episode }
                     .sortedWith(compareBy({ it.season }, { it.episode })),
@@ -196,14 +214,14 @@ object OnDemandRepository {
 
     suspend fun seriesDetail(prefs: Prefs, show: SeriesShow): SeriesDetail {
         val cacheKey = "${providerScope(prefs)}|${show.id}"
-        seriesCache[cacheKey]?.let { return it }
+        fresh(seriesCache, cacheKey)?.let { return it }
         return seriesLocks.getOrPut(cacheKey) { Mutex() }.withLock {
-            seriesCache[cacheKey]?.let { return@withLock it }
+            fresh(seriesCache, cacheKey)?.let { return@withLock it }
             val loaded = withContext(Dispatchers.IO) {
                 // A portal show asks the portal for its seasons when its card opens.
                 if (show.id.startsWith(Stalker.SERIES)) return@withContext Stalker.seriesDetail(prefs, show)
                 val id = show.seriesId
-                if (id == null) {
+                if (id == null || prefs.xtreamHost.isBlank()) {
                     return@withContext SeriesDetail(show, show.episodes.groupBy { it.season }.toSortedMap())
                 }
                 val root = JSONObject(Net.get(api(prefs, "get_series_info", "series_id=$id"), headers, 30_000))
@@ -273,10 +291,11 @@ object OnDemandRepository {
 
     suspend fun movieDetail(prefs: Prefs, movie: Channel): MovieDetail? {
         val cacheKey = "${providerScope(prefs)}|${movie.id}"
-        movieCache[cacheKey]?.let { return it }
+        fresh(movieCache, cacheKey)?.let { return it }
         val id = movie.id.removePrefix("xv:").takeIf { movie.id.startsWith("xv:") } ?: return null
+        if (prefs.xtreamHost.isBlank()) return null
         return movieLocks.getOrPut(cacheKey) { Mutex() }.withLock {
-            movieCache[cacheKey]?.let { return@withLock it }
+            fresh(movieCache, cacheKey)?.let { return@withLock it }
             val loaded = withContext(Dispatchers.IO) {
                 val root = JSONObject(Net.get(api(prefs, "get_vod_info", "vod_id=$id"), headers, 20_000))
                 // A panel with no details sends `info: []`; some put the facts in movie_data.
@@ -320,13 +339,17 @@ object OnDemandRepository {
         raw?.let { YEAR_RE.find(it)?.value }.orEmpty()
 
     /** "01:42:10", "01:42:10.500", "42:10" or "95" (minutes) to seconds. */
-    private fun parseClock(raw: String?): Long {
+    internal fun parseClock(raw: String?): Long {
         val text = raw?.trim().orEmpty()
         if (text.isEmpty()) return 0L
         if (':' !in text) {
             return text.substringBefore('.').toLongOrNull()?.let { it * 60L } ?: 0L
         }
         val parts = text.split(':').mapNotNull { it.trim().substringBefore('.').toLongOrNull() }
+        // Two parts are ambiguous: "1:35" is a 95-minute film, "42:10" a 42-minute episode.
+        if (parts.size == 2) {
+            return if (parts[0] <= 5) parts[0] * 3600L + parts[1] * 60L else parts[0] * 60L + parts[1]
+        }
         return parts.fold(0L) { total, part -> total * 60 + part }
     }
 

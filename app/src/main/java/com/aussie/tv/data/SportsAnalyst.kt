@@ -157,11 +157,11 @@ object SportsAnalyst {
         var edge = 0.0
         val basis = ArrayList<String>()
         if (hasFormPair) {
-            edge += (homeForm!! - awayForm!!) * 0.8
+            edge += (homeForm - awayForm) * 0.8
             basis.add("form ${homeForm}-${awayForm}")
         }
         if (hasTablePair) {
-            edge += (awayRow!!.rank - homeRow!!.rank).coerceIn(-6, 6) * 0.6
+            edge += (awayRow.rank - homeRow.rank).coerceIn(-6, 6) * 0.6
             basis.add("table ${homeRow.rank} v ${awayRow.rank}")
         }
         edge += if (match.home.home) 2.0 else 0.0

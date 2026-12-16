@@ -35,18 +35,22 @@ class CatalogCache(context: Context) {
     }
 
     fun write(key: String, payload: String) {
+        var tmp: File? = null
         try {
             dir.mkdirs()
             val target = file(key)
-            val tmp = File(dir, target.name + ".tmp")
+            tmp = File.createTempFile(target.name, ".tmp", dir)
             val o = JSONObject().put("fetchedAt", System.currentTimeMillis()).put("payload", payload)
             tmp.writeText(o.toString())
             if (!tmp.renameTo(target)) {
-                target.delete()
-                tmp.renameTo(target)
+                tmp.delete()
+            } else {
+                tmp = null
             }
             prune()
         } catch (_: Exception) {
+        } finally {
+            runCatching { tmp?.delete() }
         }
     }
 

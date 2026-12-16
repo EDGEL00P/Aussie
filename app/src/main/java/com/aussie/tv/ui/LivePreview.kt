@@ -31,6 +31,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
+import androidx.compose.ui.res.stringResource
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.ui.PlayerView
@@ -48,21 +49,46 @@ import com.aussie.tv.data.toPlayRequest
  * and drop one (V3).
  */
 internal object Monitors {
-    private val players = java.util.Collections.newSetFromMap(java.util.concurrent.ConcurrentHashMap<Player, Boolean>())
+    private class Entry(
+        var view: java.lang.ref.WeakReference<PlayerView>? = null,
+        var listener: Player.Listener? = null,
+        var released: Boolean = false,
+    )
 
-    fun track(player: Player?) {
-        if (player != null) players += player
+    private val entries = java.util.concurrent.ConcurrentHashMap<Player, Entry>()
+
+    fun track(player: Player?, listener: Player.Listener? = null) {
+        if (player == null) return
+        entries.compute(player) { _, existing ->
+            (existing ?: Entry()).apply { if (listener != null) this.listener = listener }
+        }
+    }
+
+    fun attachView(player: Player?, view: PlayerView?) {
+        if (player == null) return
+        entries[player]?.view = view?.let { java.lang.ref.WeakReference(it) }
+    }
+
+    fun release(player: Player?) {
+        if (player == null) return
+        val entry = entries.remove(player) ?: Entry()
+        if (entry.released) return
+        entry.released = true
+        entry.view?.get()?.let { view ->
+            if (view.player === player) runCatching { view.player = null }
+        }
+        entry.listener?.let { l -> runCatching { player.removeListener(l) } }
+        runCatching { player.release() }
     }
 
     fun forget(player: Player?) {
-        if (player != null) players -= player
+        if (player != null) entries.remove(player)
     }
 
-    /** Releases every monitor now. Safe to call during composition. */
+    /** Detaches views and releases every monitor now. Safe to call during composition. */
     fun releaseAll() {
-        val held = players.toList()
-        players.clear()
-        held.forEach { runCatching { it.release() } }
+        val held = entries.keys.toList()
+        held.forEach { release(it) }
     }
 }
 
@@ -82,8 +108,11 @@ fun LivePreviewBox(
     /** Draw the station caption under the picture. Off when the caller owns it. */
     caption: Boolean = true,
 ) {
+    KeepScreenOn()
     val context = LocalContext.current
     var failed by remember(channel.id) { mutableStateOf(false) }
+    // True once the stream has drawn a picture. Until then the logo carries a tuning mark.
+    var tuned by remember(channel.id) { mutableStateOf(false) }
     var player by remember(channel.id) { mutableStateOf<androidx.media3.exoplayer.ExoPlayer?>(null) }
 
     DisposableEffect(channel.id) {
@@ -92,33 +121,50 @@ fun LivePreviewBox(
         val created = if (channel.url.startsWith(Stalker.MARK)) null
         else runCatching { createPlayer(context, channel.toPlayRequest(), muted = true) }.getOrNull()
         player = created
+        var released = false
         val listener = object : Player.Listener {
+            override fun onRenderedFirstFrame() {
+                tuned = true
+            }
+
+            override fun onPlaybackStateChanged(playbackState: Int) {
+                // Radio has no picture to wait for: ready is tuned.
+                if (playbackState == Player.STATE_READY && created?.videoSize?.width == 0) tuned = true
+            }
+
             override fun onPlayerError(error: PlaybackException) {
                 failed = true
-                // Immediately release the errored connection so one-connection panels don't stay tied up.
-                created?.let { p ->
-                    Monitors.forget(p)
-                    runCatching { p.release() }
-                }
+                // Detach view and listener before releasing so MediaCodec surface never hits a released player.
                 if (player === created) player = null
+                if (!released) {
+                    released = true
+                    Monitors.release(created)
+                }
             }
         }
         created?.addListener(listener)
-        Monitors.track(created)
+        Monitors.track(created, listener)
         onDispose {
-            created?.removeListener(listener)
-            Monitors.forget(created)
-            // Frees the provider connection: most panels allow only one.
-            runCatching { created?.release() }
             if (player === created) player = null
+            // Frees the provider connection: most panels allow only one.
+            if (!released) {
+                released = true
+                Monitors.release(created)
+            }
         }
     }
 
     Column(
-        modifier
-            .clip(RoundedCornerShape(Radii.lg))
-            .background(MaterialTheme.colorScheme.surfaceContainer)
-            .border(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.38f), RoundedCornerShape(Radii.lg)),
+        modifier.then(
+            if (caption) {
+                Modifier
+                    .clip(RoundedCornerShape(Radii.lg))
+                    .background(MaterialTheme.colorScheme.surfaceContainer)
+                    .border(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.38f), RoundedCornerShape(Radii.lg))
+            } else {
+                Modifier
+            },
+        ),
     ) {
         Box(
             Modifier
@@ -135,6 +181,7 @@ fun LivePreviewBox(
                         (LayoutInflater.from(ctx)
                             .inflate(R.layout.live_preview_player, android.widget.FrameLayout(ctx), false) as PlayerView).apply {
                             this.player = player
+                            Monitors.attachView(player, this)
                             useController = false
                             setShutterBackgroundColor(AndroidColor.TRANSPARENT)
                             isFocusable = false
@@ -142,14 +189,31 @@ fun LivePreviewBox(
                             descendantFocusability = ViewGroup.FOCUS_BLOCK_DESCENDANTS
                         }
                     },
-                    update = { view -> if (view.player !== player) view.player = player },
+                    update = { view ->
+                        if (view.player !== player) {
+                            view.player = player
+                            Monitors.attachView(player, view)
+                        }
+                    },
                     modifier = Modifier.fillMaxSize(),
-                    onRelease = { view -> view.player = null },
+                    onRelease = { view -> runCatching { view.player = null } },
                 )
+                // Between the stream opening and its first frame there is only the
+                // logo. A tuning mark says the monitor is working, not stuck.
+                if (!tuned) {
+                    Row(
+                        Modifier.align(Alignment.BottomEnd).padding(8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Txt(stringResource(R.string.player_tuning), labelCaps(11.sp, MaterialTheme.colorScheme.muted, 1.8.sp), maxLines = 1)
+                        Spacer(Modifier.width(6.dp))
+                        PlayerSpinner(size = 14.dp)
+                    }
+                }
             } else if (failed) {
                 Txt(
                     "No signal",
-                    slab(11.sp, MaterialTheme.colorScheme.muted, 1.8.sp),
+                    labelCaps(11.sp, MaterialTheme.colorScheme.muted, 1.8.sp),
                     modifier = Modifier.align(Alignment.BottomEnd).padding(8.dp),
                     maxLines = 1,
                 )
@@ -163,7 +227,7 @@ fun LivePreviewBox(
                 .padding(horizontal = 10.dp, vertical = 6.dp),
         ) {
             Row(verticalAlignment = Alignment.CenterVertically) {
-                IconLabel(Glyph.Sensors, "LIVE", slab(10.sp, MaterialTheme.colorScheme.secondary, 1.6.sp), MaterialTheme.colorScheme.secondary, iconSize = 9.dp)
+                IconLabel(Glyph.Sensors, "LIVE", labelCaps(10.sp, MaterialTheme.colorScheme.secondary, 1.6.sp), MaterialTheme.colorScheme.secondary, iconSize = 9.dp)
                 Spacer(Modifier.width(8.dp))
                 Txt(
                     channel.name,
@@ -175,7 +239,7 @@ fun LivePreviewBox(
             Spacer(Modifier.height(1.dp))
             Txt(
                 program?.title ?: channel.group.uppercase(),
-                slab(10.sp, MaterialTheme.colorScheme.muted, 0.9.sp),
+                labelCaps(10.sp, MaterialTheme.colorScheme.muted, 0.9.sp),
                 maxLines = 1,
             )
         }

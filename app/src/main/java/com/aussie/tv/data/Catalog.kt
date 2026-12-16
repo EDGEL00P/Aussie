@@ -9,7 +9,6 @@ import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
 import java.net.URLEncoder
-import java.util.Calendar
 
 /** One browsable movie or series, with public poster art and no login. */
 data class CatalogTitle(
@@ -26,6 +25,8 @@ data class CatalogTitle(
     val cast: List<String>,
     val director: List<String>,
     val awards: String,
+    /** TMDB id when the card came from TMDB, so progress has a key without an IMDb id. */
+    val tmdbId: Int? = null,
 ) {
     val isSeries: Boolean get() = type == "series"
     val kind: String get() = if (isSeries) "TV SERIES" else "MOVIE"
@@ -52,7 +53,7 @@ data class Episode(
  * an IMDb id, so WATCH has a real catalog before a playlist or key is added.
  *
  * The list is English-market only, the way Netflix/Disney+ define a country
- * catalog. Seasonal rows are editorial, like the Disney+ holiday collection.
+ * catalog.
  */
 object CatalogRepository {
 
@@ -67,38 +68,6 @@ object CatalogRepository {
         "Australia",
         "Ireland",
         "New Zealand",
-    )
-
-    /** Verified 2026-12-09: every id below returns a real Cinemeta title. */
-    private val CHRISTMAS = listOf(
-        "tt0099785", // Home Alone
-        "tt0104431", // Home Alone 2
-        "tt0319343", // Elf
-        "tt0095016", // Die Hard
-        "tt2709692", // The Grinch (2018)
-        "tt0170016", // How the Grinch Stole Christmas
-        "tt0314331", // Love Actually
-        "tt0457939", // The Holiday
-        "tt4729430", // Klaus
-        "tt0338348", // The Polar Express
-        "tt1430607", // Arthur Christmas
-        "tt8623904", // Last Christmas
-        "tt0097958", // National Lampoon's Christmas Vacation
-        "tt0111070", // The Santa Clause
-        "tt0110527", // Miracle on 34th Street
-        "tt0038650", // It's a Wonderful Life
-        "tt0096061", // Scrooged
-        "tt0307987", // Bad Santa
-        "tt0107688", // The Nightmare Before Christmas
-        "tt0087363", // Gremlins
-        "tt1067106", // A Christmas Carol
-        "tt0116705", // Jingle All the Way
-        "tt0369436", // Four Christmases
-        "tt8522006", // Happiest Season
-        "tt14715170", // Falling for Christmas
-        "tt10187208", // A Boy Called Christmas
-        "tt0085334", // A Christmas Story
-        "tt0047673", // White Christmas
     )
 
     suspend fun movies(): List<CatalogTitle> = top("movie")
@@ -209,32 +178,6 @@ object CatalogRepository {
         }.sortedWith(compareBy({ it.season }, { it.episode }))
     }
 
-    /** The Christmas editorial collection, with real artwork per title. */
-    suspend fun christmas(): List<CatalogTitle> = coroutineScope {
-        CHRISTMAS.map { id ->
-            async { metaGate.withPermit { attempt { meta("movie", id) }.getOrNull() } }
-        }.awaitAll().filterNotNull()
-    }
-
-    /** December and the first days of January are the Christmas season. */
-    fun isChristmasSeason(): Boolean {
-        val now = Calendar.getInstance()
-        val month = now.get(Calendar.MONTH) + 1
-        val day = now.get(Calendar.DAY_OF_MONTH)
-        return month == 12 || month == 1 || (month == 11 && day >= 15)
-    }
-
-    fun isHalloweenSeason(): Boolean =
-        Calendar.getInstance().get(Calendar.MONTH) + 1 == 10
-
-    fun isValentineSeason(): Boolean =
-        Calendar.getInstance().get(Calendar.MONTH) + 1 == 2
-
-    fun isEasterSeason(): Boolean {
-        val month = Calendar.getInstance().get(Calendar.MONTH) + 1
-        return month == 3 || month == 4
-    }
-
     /**
      * Cinemeta pages by 50: `top/skip=50.json`, and filters by genre with
      * `top/genre=Action&skip=50.json`. Several pages load in parallel so a
@@ -242,7 +185,8 @@ object CatalogRepository {
      */
     private suspend fun top(type: String, pages: Int = 6, genre: String? = null): List<CatalogTitle> =
         coroutineScope {
-            val first = async { page(type, 0, genre) }
+            // B3: the first page is no safer than the others; one 5xx must not fail the row.
+            val first = async { attempt { page(type, 0, genre) }.getOrDefault(emptyList()) }
             val rest = (1 until pages).map { n -> async { attempt { page(type, n * 50, genre) }.getOrDefault(emptyList()) } }
             (listOf(first.await()) + rest.awaitAll()).flatten().distinctBy { it.id }
         }

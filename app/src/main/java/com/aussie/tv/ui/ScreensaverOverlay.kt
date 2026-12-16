@@ -2,19 +2,23 @@ package com.aussie.tv.ui
 
 import android.widget.FrameLayout
 import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.background
 import androidx.compose.foundation.focusable
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.viewinterop.AndroidView
 import com.aussie.tv.screensaver.DreamBackdropController
+import kotlinx.coroutines.delay
 
 /**
  * Full-screen ambient screensaver overlay inside AUSSIE, sharing the exact same
@@ -23,23 +27,26 @@ import com.aussie.tv.screensaver.DreamBackdropController
 @Composable
 fun ScreensaverOverlay(onDismiss: () -> Unit) {
     val focus = remember { FocusRequester() }
-    var controllerRef = remember { arrayOfNulls<DreamBackdropController>(1) }
+    val currentDismiss = rememberUpdatedState(onDismiss)
+    val controllerRef = remember { arrayOfNulls<DreamBackdropController>(1) }
 
-    BackHandler(onBack = onDismiss)
+    BackHandler { currentDismiss.value() }
 
     Box(
         Modifier
             .fillMaxSize()
-            .focusRequester(focus)
-            .focusable()
+            .background(MaterialTheme.colorScheme.scrim)
             .onPreviewKeyEvent { ev ->
+                if (ev.nativeKeyEvent.keyCode == android.view.KeyEvent.KEYCODE_BACK) return@onPreviewKeyEvent false
                 controllerRef[0]?.handleKey(ev.nativeKeyEvent) == true
-            },
+            }
+            .focusRequester(focus)
+            .focusable(),
     ) {
         AndroidView(
             factory = { ctx ->
                 FrameLayout(ctx).also { frame ->
-                    val ctrl = DreamBackdropController(ctx, frame, onWake = onDismiss)
+                    val ctrl = DreamBackdropController(ctx, frame, onWake = { currentDismiss.value() })
                     controllerRef[0] = ctrl
                     ctrl.start()
                 }
@@ -49,6 +56,8 @@ fun ScreensaverOverlay(onDismiss: () -> Unit) {
     }
 
     LaunchedEffect(Unit) {
+        runCatching { focus.requestFocus() }
+        delay(120)
         runCatching { focus.requestFocus() }
     }
 

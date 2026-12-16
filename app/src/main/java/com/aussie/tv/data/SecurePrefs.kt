@@ -24,7 +24,7 @@ object SecurePrefs {
 
     @Volatile private var cachedKey: SecretKey? = null
 
-    private fun key(): SecretKey {
+    private fun key(create: Boolean): SecretKey? {
         cachedKey?.let { return it }
         synchronized(this) {
             cachedKey?.let { return it }
@@ -34,6 +34,7 @@ object SecurePrefs {
                 cachedKey = existing
                 return existing
             }
+            if (!create) return null
             val gen = KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, ANDROID_KEYSTORE)
             gen.init(
                 KeyGenParameterSpec.Builder(
@@ -49,28 +50,43 @@ object SecurePrefs {
         }
     }
 
-    fun encrypt(plain: String): String? = runCatching {
-        if (plain.isBlank()) return null
+    private fun encryptOnce(plain: String): String? {
+        val k = key(create = true) ?: return null
         val cipher = Cipher.getInstance(TRANSFORM)
-        cipher.init(Cipher.ENCRYPT_MODE, key())
+        cipher.init(Cipher.ENCRYPT_MODE, k)
+        val iv = cipher.iv
+        if (iv == null || iv.size != IV_BYTES) return null
         val enc = cipher.doFinal(plain.toByteArray(Charsets.UTF_8))
         val packed = ByteArray(IV_BYTES + enc.size)
-        System.arraycopy(cipher.iv, 0, packed, 0, IV_BYTES)
+        System.arraycopy(iv, 0, packed, 0, IV_BYTES)
         System.arraycopy(enc, 0, packed, IV_BYTES, enc.size)
-        PREFIX + Base64.encodeToString(packed, Base64.NO_WRAP)
-    }.getOrNull()
+        return PREFIX + Base64.encodeToString(packed, Base64.NO_WRAP)
+    }
+
+    fun encrypt(plain: String): String? {
+        if (plain.isBlank()) return null
+        val first = runCatching { encryptOnce(plain) }
+        if (first.isSuccess) return first.getOrNull()
+        // A transient keystore/provider error must not delete the alias: deleting it would make
+        // existing v1: secrets undecryptable. Return null and let the caller keep the prior value.
+        return synchronized(this) {
+            cachedKey = null
+            runCatching { encryptOnce(plain) }.onFailure { cachedKey = null }.getOrNull()
+        }
+    }
 
     fun decrypt(value: String?): String? {
         if (value.isNullOrBlank()) return null
         if (!value.startsWith(PREFIX)) return value // legacy plain token (migration)
         return runCatching {
+            val k = key(create = false) ?: return null
             val packed = Base64.decode(value.removePrefix(PREFIX), Base64.NO_WRAP)
             if (packed.size <= IV_BYTES) return null
             val iv = packed.copyOfRange(0, IV_BYTES)
             val enc = packed.copyOfRange(IV_BYTES, packed.size)
             val cipher = Cipher.getInstance(TRANSFORM)
-            cipher.init(Cipher.DECRYPT_MODE, key(), GCMParameterSpec(TAG_BITS, iv))
+            cipher.init(Cipher.DECRYPT_MODE, k, GCMParameterSpec(TAG_BITS, iv))
             String(cipher.doFinal(enc), Charsets.UTF_8)
-        }.getOrNull()
+        }.onFailure { cachedKey = null }.getOrNull()
     }
 }

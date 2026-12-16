@@ -10,6 +10,7 @@ import com.aussie.tv.data.Channel
 import com.aussie.tv.data.ChannelHygiene
 import com.aussie.tv.data.Net
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.io.FileInputStream
@@ -41,11 +42,14 @@ object TvLogos {
     private const val TTL_MS = 7L * 24 * 3_600_000L
     private const val MARKETS = "markets.txt"
 
-    /** Read from composition; flips once the index is usable. */
-    var ready by mutableStateOf(false)
+    /** Incremented whenever the index loads or reloads so Compose readers recompose on market changes. */
+    var version by androidx.compose.runtime.mutableIntStateOf(0)
         private set
 
-    @Volatile private var loading = false
+    /** Read from composition; true once the index is usable. */
+    val ready: Boolean get() = version > 0
+
+    private val loadMutex = kotlinx.coroutines.sync.Mutex()
     @Volatile private var loadedScope: String? = null
     @Volatile private var byName: java.util.TreeMap<String, String> = java.util.TreeMap()
     @Volatile private var byMarket: java.util.TreeMap<String, String> = java.util.TreeMap()
@@ -56,33 +60,39 @@ object TvLogos {
     /** Loads the index once per week, or reloads when playlist markets change. */
     suspend fun ensure(context: Context, markets: Set<String>) {
         val scope = markets.filter { it.isNotBlank() }.sorted().joinToString(",")
-        if ((ready && loadedScope == scope) || loading) return
-        loading = true
-        try {
-            val index = withContext(Dispatchers.IO) {
-                val dir = File(context.applicationContext.filesDir, "tv-logos").apply { mkdirs() }
-                val channels = File(dir, CHANNELS)
-                val logos = File(dir, LOGOS)
-                val stamp = File(dir, MARKETS)
-                val fresh = channels.exists() && logos.exists() &&
-                    System.currentTimeMillis() - channels.lastModified() < TTL_MS &&
-                    stamp.takeIf { it.exists() }?.readText() == scope
-                if (!fresh && !download(channels, logos)) return@withContext null
-                if (!fresh) stamp.writeText(scope)
-                build(channels, logos, markets)
-            } ?: return
-            byName = index.first
-            byMarket = index.second
-            loadedScope = scope
-            resolved.evictAll()
-            missing.clear()
-            ready = true
-        } catch (e: kotlinx.coroutines.CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            // Offline or the host is down: the playlist logo stays, as before.
-        } finally {
-            loading = false
+        if (ready && loadedScope == scope) return
+        loadMutex.withLock {
+            if (ready && loadedScope == scope) return@withLock
+            try {
+                val index = withContext(Dispatchers.IO) {
+                    val dir = File(context.applicationContext.filesDir, "tv-logos").apply { mkdirs() }
+                    val channels = File(dir, CHANNELS)
+                    val logos = File(dir, LOGOS)
+                    val stamp = File(dir, MARKETS)
+                    val fresh = channels.exists() && logos.exists() &&
+                        System.currentTimeMillis() - channels.lastModified() < TTL_MS &&
+                        stamp.takeIf { it.exists() }?.readText() == scope
+                    if (!fresh) {
+                        val downloaded = download(channels, logos)
+                        if (downloaded) {
+                            runCatching { stamp.writeText(scope) }
+                        } else if (!channels.exists() || !logos.exists()) {
+                            return@withContext null
+                        }
+                    }
+                    build(channels, logos, markets)
+                } ?: return@withLock
+                byName = index.first
+                byMarket = index.second
+                loadedScope = scope
+                resolved.evictAll()
+                missing.clear()
+                version++
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                // Offline or the host is down: the playlist logo stays, as before.
+            }
         }
     }
 
@@ -118,11 +128,13 @@ object TvLogos {
     /** The nearest longer name ("Next Level Sports" -> "... Entertainment"). */
     private fun prefix(map: java.util.TreeMap<String, String>, prefix: String): String? {
         if (prefix.length < 5) return null
-        var k = map.ceilingKey(prefix) ?: return null
+        var k: String? = map.ceilingKey(prefix)
         var seen = 0
-        while (k != null && k.startsWith(prefix) && seen < 8) {
-            map[k]?.let { return it }
-            k = map.higherKey(k)
+        while (seen < 8) {
+            val cur = k ?: break
+            if (!cur.startsWith(prefix)) break
+            map[cur]?.let { return it }
+            k = map.higherKey(cur)
             seen++
         }
         return null
@@ -151,30 +163,41 @@ object TvLogos {
             u.contains("flag_of_")
     }
 
+    private suspend fun streamToTemp(url: String, tmp: File): Boolean =
+        Net.openStream(url, timeoutMs = 90_000) { raw ->
+            Net.maybeGzip(raw).use { input ->
+                var total = 0L
+                tmp.outputStream().buffered().use { out ->
+                    val buf = ByteArray(16 * 1024)
+                    while (true) {
+                        val n = input.read(buf)
+                        if (n <= 0) break
+                        out.write(buf, 0, n)
+                        total += n
+                    }
+                }
+                total >= 100_000L
+            }
+        }
+
     private suspend fun download(channels: File, logos: File): Boolean = withContext(Dispatchers.IO) {
         val host = "https://iptv-org.github.io/api"
+        val chTmp = File(channels.parentFile, "$CHANNELS.tmp")
+        val lgTmp = File(logos.parentFile, "$LOGOS.tmp")
         try {
-            // Download and flush one file at a time so both 7.7 MB and 5.6 MB
-            // payloads are never resident in heap simultaneously.
-            val chTmp = File(channels.parentFile, "$CHANNELS.tmp")
-            val ch = Net.get("$host/channels.json", timeoutMs = 90_000)
-            if (ch.length < 100_000) return@withContext false
-            chTmp.writeText(ch)
-            val lgTmp = File(logos.parentFile, "$LOGOS.tmp")
-            val lg = Net.get("$host/logos.json", timeoutMs = 90_000)
-            if (lg.length < 100_000) {
-                chTmp.delete()
-                return@withContext false
-            }
-            lgTmp.writeText(lg)
-            chTmp.renameTo(channels)
-            lgTmp.renameTo(logos)
-            true
+            // Stream directly to disk so neither multi-MB JSON payload ever sits in heap.
+            if (!streamToTemp("$host/channels.json", chTmp)) return@withContext false
+            if (!streamToTemp("$host/logos.json", lgTmp)) return@withContext false
+            val ok1 = chTmp.renameTo(channels) || (channels.delete() && chTmp.renameTo(channels))
+            val ok2 = lgTmp.renameTo(logos) || (logos.delete() && lgTmp.renameTo(logos))
+            ok1 && ok2
         } catch (e: kotlinx.coroutines.CancellationException) {
             throw e
         } catch (_: Exception) {
-            // A cached pair, even past its week, is better than no logos.
-            channels.exists() && logos.exists()
+            false
+        } finally {
+            runCatching { if (chTmp.exists()) chTmp.delete() }
+            runCatching { if (lgTmp.exists()) lgTmp.delete() }
         }
     }
 

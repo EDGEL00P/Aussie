@@ -26,8 +26,16 @@ fun durationLabel(seconds: Long): String {
     else String.format(Locale.US, "%d:%02d", m, s)
 }
 
+/** Always returns at least "0:00" for player timelines and mini-player timestamps. */
+fun timecodeLabel(seconds: Long): String =
+    if (seconds <= 0) "0:00" else durationLabel(seconds)
+
+/** Global default updated by SettingsStore so every hhmm() call honors 12/24h preference. */
+@Volatile
+var clock24Default: Boolean = true
+
 /** The header clock, on the viewer's chosen 12 or 24 hour dial. */
-fun clockLabel(use24: Boolean = true): String =
+fun clockLabel(use24: Boolean = clock24Default): String =
     LocalTime.now().format(if (use24) CLOCK_24 else CLOCK_12)
 
 /** A forecast time ("HH:mm") on the viewer's dial, e.g. "17:25" or "5:25 PM". */
@@ -39,11 +47,14 @@ fun clockText(hhmm: String, use24: Boolean): String {
 
 fun dateLabel(): String = LocalDate.now().format(DATE_FMT).uppercase(Locale.US)
 
-/** Clock time for guide blocks and live cards, e.g. "20:30". Reads current system zone dynamically. */
-fun hhmm(millis: Long): String =
-    java.time.Instant.ofEpochMilli(millis).atZone(ZoneId.systemDefault()).toLocalTime().format(CLOCK_24)
+/** Clock time for guide blocks and live cards, respecting the viewer's 12/24h preference. */
+fun hhmm(millis: Long, use24: Boolean = clock24Default): String =
+    java.time.Instant.ofEpochMilli(millis)
+        .atZone(ZoneId.systemDefault())
+        .toLocalTime()
+        .format(if (use24) CLOCK_24 else CLOCK_12)
 
-fun tempLabel(celsius: Int): String = "$celsius C"
+fun tempLabel(celsius: Int): String = "$celsius\u00B0C"
 
 private val VIDEO_EXTENSIONS = listOf(".mkv", ".mp4", ".avi", ".m4v", ".mov", ".webm", ".ts", ".wmv", ".mpg", ".mpeg")
 

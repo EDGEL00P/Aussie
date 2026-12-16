@@ -73,7 +73,7 @@ sealed interface TubeItem {
 
 data class TubeListing(val items: List<TubeItem>, val next: Page? = null)
 
-enum class TubeKind { SEARCH, TRENDING, KIOSK, CHANNEL, PLAYLIST, SIGN_IN, SUBSCRIPTIONS }
+enum class TubeKind { SEARCH, KIOSK, CHANNEL, PLAYLIST, SIGN_IN, SUBSCRIPTIONS }
 
 /** Everything one in-screen YouTube page needs to draw itself. */
 data class TubePage(
@@ -85,7 +85,6 @@ data class TubePage(
     val tabs: List<TubeTab> = emptyList(),
     val activeTab: String? = null,
     val items: List<TubeItem> = emptyList(),
-    val hasMore: Boolean = false,
     /** For a CHANNEL page: the channel's UC id and avatar, so it can be followed. */
     val channelId: String = "",
     val channelAvatar: String? = null,
@@ -98,8 +97,8 @@ sealed interface TubeRoute {
     data class Trending(val title: String) : TubeRoute
     data class Channel(val url: String) : TubeRoute
     data class Playlist(val url: String) : TubeRoute
-    data class Kiosk(val id: String, val title: String) : TubeRoute
     data object SignIn : TubeRoute
+    data object Subscriptions : TubeRoute
     data object Unsupported : TubeRoute
 }
 
@@ -145,10 +144,6 @@ data class PlaylistHead(
  */
 object YouTubeRepository {
 
-    private const val USER_AGENT =
-        "Mozilla/5.0 (Linux; Android 11; SHIELD Android TV) AppleWebKit/537.36 " +
-            "(KHTML, like Gecko) Chrome/124.0 Safari/537.36"
-
     private val VIDEO_ID = Regex("""^[A-Za-z0-9_-]{11}$""")
 
     @Volatile
@@ -170,15 +165,12 @@ object YouTubeRepository {
         map[key] = CacheEntry(System.currentTimeMillis(), value)
         if (map.size > max) {
             val now = System.currentTimeMillis()
-            val it = map.entries.iterator()
-            var removed = 0
+            // Expired entries go first, then the oldest, until the map fits.
+            map.entries.filter { now - it.value.at >= CACHE_TTL_MS }.map { it.key }
+                .forEach { map.remove(it) }
             val excess = map.size - max
-            while (it.hasNext() && removed < excess) {
-                val entry = it.next()
-                if (entry.key != key && (now - entry.value.at >= CACHE_TTL_MS || removed < excess)) {
-                    it.remove()
-                    removed++
-                }
+            if (excess > 0) {
+                map.entries.sortedBy { it.value.at }.take(excess).forEach { map.remove(it.key) }
             }
         }
     }
@@ -250,15 +242,17 @@ object YouTubeRepository {
         TubeListing(page.items.mapNotNull(::toItem), null).also { putCache(listingCache, key, it) }
     }
 
-    suspend fun channelHead(url: String): ChannelHead = withContext(Dispatchers.IO) {
-        cached(headCache, url)?.let { return@withContext it }
+    suspend fun channelHead(url: String, bypassCache: Boolean = false): ChannelHead = withContext(Dispatchers.IO) {
+        if (!bypassCache) cached(headCache, url)?.let { return@withContext it }
         ensure()
         val extractor = ServiceList.YouTube.getChannelExtractor(url)
         extractor.fetchPage()
+        val seenLabels = HashSet<String>()
         val tabs = runCatching { extractor.tabs }.getOrNull().orEmpty()
             .mapNotNull { handler ->
                 val tabUrl = handler.url ?: return@mapNotNull null
                 val label = tabLabel(handler.contentFilters ?: emptyList()) ?: return@mapNotNull null
+                if (!seenLabels.add(label)) return@mapNotNull null
                 putTabHandler(tabKey(url, label), handler)
                 TubeTab(label, absolute(tabUrl))
             }
@@ -281,7 +275,7 @@ object YouTubeRepository {
         ensure()
         val label = tabLabel ?: "Videos"
         val handler = tabHandlers[tabKey(channelUrl, label)] ?: run {
-            channelHead(channelUrl)
+            channelHead(channelUrl, bypassCache = true)
             tabHandlers[tabKey(channelUrl, label)]
         } ?: throw IOException("This tab isn't available.")
         val extractor = ServiceList.YouTube.getChannelTabExtractor(handler)
@@ -330,10 +324,28 @@ object YouTubeRepository {
      * VP9 and 1080p H.264. The merged MP4 + M4A pair stays as the fallback, and
      * a 403 mid-play re-resolves (AppState.recoverTube).
      */
+    private data class CachedPlay(val atMs: Long, val request: PlayRequest)
+    private val playCache = java.util.concurrent.ConcurrentHashMap<String, CachedPlay>()
+    private const val PLAY_CACHE_TTL_MS = 20L * 60L * 1000L
+    private const val PLAY_CACHE_MAX = 64
+
+    fun invalidatePlayCache() {
+        playCache.clear()
+    }
+
     suspend fun playRequest(
         video: YouTubeVideo,
         poTokenProvider: TubePoToken.Provider = TubePoToken.None,
+        forceRefresh: Boolean = false,
     ): PlayRequest = withContext(Dispatchers.IO) {
+        if (!forceRefresh && !video.live) {
+            playCache[video.videoId]?.let { snap ->
+                if (System.currentTimeMillis() - snap.atMs < PLAY_CACHE_TTL_MS) {
+                    return@withContext snap.request
+                }
+                playCache.remove(video.videoId)
+            }
+        }
         TubeRateLimit.throwIfLimited()
         ensure()
         val extractor = ServiceList.YouTube.getStreamExtractor(video.watchUrl)
@@ -362,44 +374,51 @@ object YouTubeRepository {
         val bestSound = bestAudio(sound)
         val bestMuxed = bestVideo(muxed)
 
-        val poToken = attempt { poTokenProvider.token(video.videoId) }.getOrNull()?.value?.takeIf { it.isNotBlank() }
-
-        val url: String
-        val audioUrl: String?
+        val chosenRawUrl: String
+        val chosenRawAudio: String?
         val source: String
         when {
             hls != null -> {
-                url = applyPoToken(hls, poToken)
-                audioUrl = null
+                chosenRawUrl = hls
+                chosenRawAudio = null
                 source = "hls"
             }
             bestPicture != null && bestSound != null -> {
-                url = applyPoToken(bestPicture.content, poToken)
-                audioUrl = applyPoToken(bestSound.content, poToken)
+                chosenRawUrl = bestPicture.content
+                chosenRawAudio = bestSound.content
                 source = "progressive-av"
             }
             bestMuxed != null -> {
-                url = applyPoToken(bestMuxed.content, poToken)
-                audioUrl = null
+                chosenRawUrl = bestMuxed.content
+                chosenRawAudio = null
                 source = "muxed"
             }
             bestPicture != null -> {
-                url = applyPoToken(bestPicture.content, poToken)
-                audioUrl = null
+                chosenRawUrl = bestPicture.content
+                chosenRawAudio = null
                 source = "video-only"
             }
             else -> {
                 val hasAny = muxed.isNotEmpty() || picture.isNotEmpty() || sound.isNotEmpty()
-                val sabrHint = if (hasAny) " (formats need SABR/PO token support)" else ""
+                val hint = if (hasAny) " Try again in a few minutes." else ""
                 throw TubePlayException(
                     TubeFailReason.NO_STREAMS,
-                    "This video can't be played right now$sabrHint.",
+                    "This video can't be played right now.$hint",
                 )
             }
         }
+        // Only mint a PO token when the selected URL is actually a Web stream (avoids blocking VisionOS HLS).
+        val needsPot = TubeHttp.isWebUrl(chosenRawUrl) || (chosenRawAudio != null && TubeHttp.isWebUrl(chosenRawAudio))
+        val poToken = if (needsPot) {
+            attempt { poTokenProvider.token(video.videoId) }.getOrNull()?.value?.takeIf { it.isNotBlank() }
+        } else {
+            null
+        }
+        val url = applyPoToken(chosenRawUrl, poToken)
+        val audioUrl = chosenRawAudio?.let { applyPoToken(it, poToken) }
         android.util.Log.i("YouTube", "play ${video.videoId} source=$source hls=${hls != null} poToken=${poToken != null}")
 
-        PlayRequest(
+        val built = PlayRequest(
             title = title,
             subtitle = listOf(channel, viewsLabel(views))
                 .filter { it.isNotBlank() }
@@ -408,19 +427,26 @@ object YouTubeRepository {
             url = url,
             audioUrl = audioUrl,
             isLive = isLive,
-            headers = mapOf("User-Agent" to USER_AGENT),
+            headers = emptyMap(),
             fallbackUrl = video.watchUrl,
             mediaKey = "yt:${video.videoId}",
             mediaType = "video",
             artUrl = art,
         )
+        if (!isLive) {
+            if (playCache.size >= PLAY_CACHE_MAX) {
+                playCache.entries.minByOrNull { it.value.atMs }?.key?.let { playCache.remove(it) }
+            }
+            playCache[video.videoId] = CachedPlay(System.currentTimeMillis(), built)
+        }
+        built
     }
 
     // ---- Mapping ----
 
     /** 1080p MP4 first: the Shield decodes it and 4K only wastes bandwidth. */
     private fun bestVideo(streams: List<VideoStream>): VideoStream? {
-        val usable = streams.filter { it.content.isNotBlank() }
+        val usable = streams.filter { !it.content.isNullOrBlank() && it.isUrl }
             .filter { it.deliveryMethod == DeliveryMethod.PROGRESSIVE_HTTP }
             .filter { it.height in 1..1080 }
         val order = compareBy<VideoStream> { it.height }.thenBy { it.bitrate }
@@ -429,7 +455,7 @@ object YouTubeRepository {
     }
 
     private fun bestAudio(streams: List<AudioStream>): AudioStream? {
-        val usable = streams.filter { it.content.isNotBlank() }
+        val usable = streams.filter { !it.content.isNullOrBlank() && it.isUrl }
             .filter { it.deliveryMethod == DeliveryMethod.PROGRESSIVE_HTTP }
         return usable.filter { it.format == MediaFormat.M4A }.maxByOrNull { it.averageBitrate }
             ?: usable.maxByOrNull { it.averageBitrate }
@@ -509,6 +535,25 @@ object YouTubeRepository {
 
     // ---- Routing ----
 
+    /** A leading `youtube`/`yt` is a tab hint, not part of the subject. */
+    private val QUERY_PREFIX = Regex("""(?i)^\s*(?:youtube|yt)\s+(?=\S)""")
+
+    /**
+     * The text to actually search for. The hint only goes when a subject
+     * follows it: searching for the word "youtube" is still a real search.
+     */
+    fun plainSearchText(raw: String): String = raw.trim().replace(QUERY_PREFIX, "").trim()
+
+    /**
+     * Whether [current] is a page Back should return to when [next] opens.
+     * Sign-in is a waypoint, not a place: recording it would send Back, after
+     * a successful grant, into a second login. Reloading the same page is not
+     * a step either, so "try again" cannot stack duplicates.
+     */
+    fun isBackTarget(current: TubePage?, next: TubePage): Boolean =
+        current != null && current.kind != TubeKind.SIGN_IN &&
+            (current.kind != next.kind || current.key != next.key)
+
     /** Null means "not a YouTube link": callers fall back to a plain search. */
     fun route(raw: String): TubeRoute? {
         val text = raw.trim()
@@ -563,7 +608,8 @@ object YouTubeRepository {
         if (path.startsWith("/feed/")) {
             return when (path) {
                 "/feed/trending" -> TubeRoute.Trending("Trending")
-                "/feed/subscriptions", "/feed/history", "/feed/library",
+                "/feed/subscriptions" -> TubeRoute.Subscriptions
+                "/feed/history", "/feed/library",
                 "/feed/you", "/feed/playlists", "/feed/channels" -> TubeRoute.SignIn
                 else -> TubeRoute.Unsupported
             }
@@ -618,7 +664,7 @@ object YouTubeRepository {
      */
     private fun applyPoToken(url: String, poToken: String?): String {
         val token = poToken?.trim().orEmpty()
-        if (token.isBlank() || !YoutubeParsingHelper.isWebStreamingUrl(url)) return url
+        if (token.isBlank() || !TubeHttp.isWebUrl(url)) return url
         return runCatching {
             val parsed = url.toHttpUrlOrNull() ?: return url
             if (parsed.queryParameter("pot") != null || parsed.queryParameter("po_token") != null) return url
@@ -633,6 +679,18 @@ object YouTubeRepository {
                 builder.addQueryParameter("pot", token).build().toString()
             }
         }.getOrDefault(url)
+    }
+
+    /**
+     * The extractor request running right now, if any. OkHttp's blocking
+     * execute() never observes coroutine cancellation, so abandoning a resolve
+     * cancels this handle instead and the thread returns at once.
+     */
+    private val liveExtract = java.util.concurrent.atomic.AtomicReference<okhttp3.Call?>(null)
+
+    /** Stops the resolve in flight so an abandoned video cannot hold the player. */
+    fun cancelResolve() {
+        liveExtract.getAndSet(null)?.cancel()
     }
 
     /**
@@ -663,20 +721,26 @@ object YouTubeRepository {
                 builder.removeHeader(name)
                 values.forEach { builder.addHeader(name, it) }
             }
-            TubeHttp.extractorClient().newCall(builder.build()).execute().use { response ->
-                // YouTube's rate limit: the extractor and the screens see a rate
-                // limit, not a parse error.
-                if (response.code == 429) {
-                    TubeRateLimit.note429(Retry.retryAfterMs(response.header("Retry-After")))
-                    throw ReCaptchaException("YouTube rate limit (HTTP 429)", request.url())
+            val call = TubeHttp.extractorClient().newCall(builder.build())
+            liveExtract.set(call)
+            try {
+                call.execute().use { response ->
+                    // YouTube's rate limit: the extractor and the screens see a rate
+                    // limit, not a parse error.
+                    if (response.code == 429) {
+                        TubeRateLimit.note429(Retry.retryAfterMs(response.header("Retry-After")))
+                        throw ReCaptchaException("YouTube rate limit (HTTP 429)", request.url())
+                    }
+                    return Response(
+                        response.code,
+                        response.message,
+                        response.headers.toMultimap(),
+                        response.body?.string().orEmpty(),
+                        response.request.url.toString(),
+                    )
                 }
-                return Response(
-                    response.code,
-                    response.message,
-                    response.headers.toMultimap(),
-                    response.body?.string().orEmpty(),
-                    response.request.url.toString(),
-                )
+            } finally {
+                liveExtract.compareAndSet(call, null)
             }
         }
     }

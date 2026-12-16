@@ -23,9 +23,6 @@ import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.aussie.tv.R
-import java.time.DayOfWeek
-import java.time.LocalDate
-import java.time.temporal.TemporalAdjusters
 
 /** Opaque ARGB color from a 0xRRGGBB int (feed/team colors). */
 fun argb(rgb: Int): Color = Color(0xFF000000.toInt() or rgb)
@@ -87,9 +84,6 @@ val LocalExtendedRoles = staticCompositionLocalOf {
     )
 }
 
-/** The preset in force, so art and copy can follow it without being threaded by hand. */
-val LocalThemePreset = staticCompositionLocalOf { ThemePreset.Summer }
-
 /** M3 has no "muted" role; this is the one every caption reads. */
 val ColorScheme.muted: Color
     @Composable get() = LocalExtendedRoles.current.muted
@@ -105,6 +99,55 @@ val ColorScheme.focus: Color
 /** The brighter brand accent, used where two accents meet. */
 val ColorScheme.accentStrong: Color
     @Composable get() = LocalExtendedRoles.current.accentStrong
+
+/** OLED glass surfaces: near-black, just enough blue to not look dead on a panel that is off. */
+val OledSurface = Color(0xFF06070A)
+val OledSurfaceElevated = Color(0xFF101218)
+
+/*
+ * The player chrome is neutral on purpose: black scrims, white type, one white
+ * focus ring. It sits over someone's film, so the shop colours stay outside.
+ * The full-screen player, multiview and the YouTube overlay all draw from here,
+ * so a dock, a sheet and a spinner look the same everywhere.
+ */
+val PlayerInk = Color(0xFF070707)
+val PlayerPaper = Color(0xFFFFFFFF)
+val PlayerPaperDim = Color(0xFFB8B8B8)
+
+/** The broadcast scorebug: near-black bug and score chip over club colours. */
+val ScorebugInk = Color(0xFF0D0E11)
+val ScorebugScore = Color(0xFF17191E)
+val ScorebugState = Color(0xFF2A2D34)
+
+/*
+ * Weather skies. Each condition is an accent, a mid tone and a deep tone,
+ * stacked into the hero gradient. Wet and overnight skies stay cool and
+ * neutral on purpose: a themed accent would turn them olive and stop
+ * reading as sky.
+ */
+val SkyStorm = Color(0xFFBCA8FF)
+val SkyStormMid = Color(0xFF2C2244)
+val SkyStormDeep = Color(0xFF0D0A16)
+val SkySnow = Color(0xFFE6F1FB)
+val SkySnowMid = Color(0xFF243343)
+val SkySnowDeep = Color(0xFF0F1720)
+val SkyRain = Color(0xFFA9D8E8)
+val SkyRainMid = Color(0xFF17313C)
+val SkyRainDeep = Color(0xFF0A1418)
+val SkyNight = Color(0xFFCFD8F0)
+val SkyNightMid = Color(0xFF141A2A)
+val SkyNightDeep = Color(0xFF080A12)
+
+/** Pale ice-blue for snow on precipitation chips and range bars. */
+val SkySnowTint = Color(0xFFE3F2FF)
+
+/** Rainfall scale, light to heavy, and the empty radar while tiles load. */
+val RadarLight = Color(0xFF3B7DD8)
+val RadarModerate = Color(0xFF3FBFA0)
+val RadarHeavy = Color(0xFFF2CE4B)
+val RadarStorm = Color(0xFFE8573F)
+val RadarExtreme = Color(0xFFB03AA8)
+val RadarEmpty = Color(0xFF10161C)
 
 /**
  * One preset palette as an M3 [ColorScheme].
@@ -173,21 +216,16 @@ private fun ImagePalette.toExtendedRoles(): ExtendedRoles = ExtendedRoles(
 /**
  * Theme entry point. Call once, above everything that draws.
  *
- * Builds one immutable [ColorScheme] from the preset's [ImagePalette] and hands
- * it - with [AuTypography] and [AuShapes] - to [MaterialTheme], so the Material
+ * Builds the immutable [ColorScheme] from [DesignPalette] and hands it - with
+ * [AuTypography] and [AuShapes] - to [MaterialTheme], so the Material
  * subsystems and this app's tokens are a single source of truth. Nothing here
- * writes to a global: the palette is read from composition, which is what makes
- * a theme switch take effect everywhere at once instead of on the next write.
+ * writes to a global: the palette is read from composition.
  */
 @Composable
-fun AuTheme(preset: ThemePreset, content: @Composable () -> Unit) {
-    val palette = preset.palette
-    val colorScheme = remember(palette) { palette.toColorScheme() }
-    val roles = remember(palette) { palette.toExtendedRoles() }
-    CompositionLocalProvider(
-        LocalExtendedRoles provides roles,
-        LocalThemePreset provides preset,
-    ) {
+fun AuTheme(content: @Composable () -> Unit) {
+    val colorScheme = remember { DesignPalette.toColorScheme() }
+    val roles = remember { DesignPalette.toExtendedRoles() }
+    CompositionLocalProvider(LocalExtendedRoles provides roles) {
         MaterialTheme(
             colorScheme = colorScheme,
             typography = AuTypography,
@@ -262,8 +300,8 @@ val AuShapes = Shapes(
 private const val DISPLAY_SCALE = 0.88f
 /** Barlow Semi Condensed is narrower than the old gothic, so it sets at full size. */
 private const val COND_SCALE = 0.98f
-/** Keeps tracked kickers to the line length they had before the swap. */
-private const val SLAB_SCALE = 0.96f
+/** Keeps tracked kickers to the line length they had before the font swap. */
+private const val CAPS_SCALE = 0.96f
 
 @Composable
 fun display(
@@ -300,14 +338,6 @@ fun digits(
     letter: TextUnit = 1.5.sp,
 ): TextStyle = cond(size, color, letter).copy(fontFeatureSettings = "tnum")
 
-/** Uppercase label text (legacy name kept as [labelCaps]). */
-@Composable
-fun slab(
-    size: TextUnit,
-    color: Color = MaterialTheme.colorScheme.primary,
-    letter: TextUnit = 2.sp,
-): TextStyle = labelCaps(size, color, letter)
-
 /** Uppercase label/caption text. */
 @Composable
 fun labelCaps(
@@ -317,13 +347,16 @@ fun labelCaps(
 ): TextStyle = TextStyle(
     fontFamily = Sans,
     fontWeight = FontWeight.SemiBold,
-    fontSize = size * SLAB_SCALE,
+    fontSize = size * CAPS_SCALE,
     lineHeight = size * 1.3f,
     letterSpacing = letter * 0.85f,
     color = color,
 )
 
-/** Body copy is 24 sp. Below that it is not readable from a couch. */
+/**
+ * Body copy. The 24 sp default is the shelf and hero band; prose inside a panel sets 18–20 sp,
+ * a dense row 14–17 sp, and a muted one-line caption 11–13 sp. Nothing goes below 11 sp.
+ */
 @Composable
 fun body(
     size: TextUnit = 24.sp,
@@ -343,6 +376,24 @@ object Radii {
     val lg = 16.dp
     val xl = 20.dp
     val pill = 999.dp
+}
+
+/**
+ * Focus-lift scale tokens for [Focusable] surfaces.
+ * Scales shrink as surface width grows so wide rows never clip their ring
+ * while pills, cards and tiles lift clearly from a couch.
+ */
+object FocusScale {
+    /** Fixed-frame tiles, bordered rows and read-only scroll anchors. */
+    const val none = 1f
+    /** Full-width rows, banners and text fields. */
+    const val row = 1.015f
+    /** Inline pills, tabs, chips and compact controls. */
+    const val chip = 1.04f
+    /** Standard cards, posters and action buttons (default for [Focusable]). */
+    const val card = 1.05f
+    /** Prominent channel and media tiles. */
+    const val prominent = 1.06f
 }
 
 /** Spacing tokens (dp). */
@@ -366,9 +417,8 @@ object TvLayout {
      * the edges, so nothing the remote must reach sits against them. Every
      * screen and every overlay reads this one value, so they move together.
      *
-     * 48 dp is the 5% TV-safe area on a 960 dp shield-width panel. The old
-     * 24 dp sat inside the overscan of many sets and the outer edge of the
-     * picture clipped the first tab and the last card.
+     * 28 dp keeps the first tab and the last card clear of TV overscan on a
+     * 960 dp shield-width panel without squeezing shelves.
      */
     val safeH = 28.dp
     /** Vertical screen inset. 3% of a 540 dp panel is 16 dp; keep the top bar out of the crop. */
@@ -390,12 +440,22 @@ object TvLayout {
     val shelfDenseGap = 8.dp
     /** Horizontal inset for shelf/content rows. */
     val shelfHorizontalPadding = 4.dp
+    /** Minimum width for an app tile: wide enough for a two-word name at 15 sp from the couch. */
+    val shelfTileMinWidth = 138.dp
+    /** Guide grid: width of the channel column on the left. */
+    val guideChannelCol = 232.dp
+    /** Guide grid: height of one programme row. */
+    val guideRowHeight = 68.dp
     /** Room above a row's header. A row that needs air under its header stacks a second one. */
     val shelfTopPadding = 2.dp
     /** Room under a row's cards. */
     val shelfBottomPadding = 2.dp
     /** Room under the last row of a screen. */
     val shelfEndPadding = 4.dp
+    /** Width of shelf cards: 240 dp (16:9 ratio, fits 960 dp panel with insets). */
+    val shelfCardWidth = 240.dp
+    /** Height of shelf cards: 135 dp (16:9 ratio, consistent with card width). */
+    val shelfCardHeight = 135.dp
 }
 
 /**
@@ -429,150 +489,22 @@ object Overlay {
     val dockLift = dock + gap
 }
 
-enum class PresetKind { SEASON, HOLIDAY }
-
-private fun pal(night: Long, panel: Long, panelHi: Long, accent: Long, accentHi: Long, secondary: Long) =
-    ImagePalette(night.toInt(), panel.toInt(), panelHi.toInt(), accent.toInt(), accentHi.toInt(), secondary.toInt())
-
 /**
- * Theme presets. Seasonal themes fill gaps between holiday themes.
- * Each preset carries a palette matched to its artwork.
- *
- * Palette rule (tvOS-like): deep neutral surfaces, white primary accent,
- * muted secondary, high contrast for couch viewing.
+ * The one AUSSIE look: OLED minimal. Pure black ground, graphite surfaces,
+ * near-white ink, white accent. No backdrop art. Keep in sync with
+ * colors.xml and WebUi.
  */
-enum class ThemePreset(
-    val key: String,
-    val label: String,
-    val kind: PresetKind,
-    @DrawableRes val art: Int,
-    val scene: String,
-    val palette: ImagePalette,
-) {
-    Summer(
-        "summer", "Summer", PresetKind.SEASON, R.drawable.bg_summer,
-        "Sunrise on the Sand - Surfers Paradise",
-        pal(0xFF0B0B0D, 0xFF1C1C1E, 0xFF2C2C2E, 0xFFF5F5F7, 0xFFFFFFFF, 0xFFA1A1A6),
-    ),
-    Autumn(
-        "autumn", "Autumn", PresetKind.SEASON, R.drawable.bg_autumn,
-        "Autumn Colour - Blue Mountains",
-        pal(0xFF0B0B0D, 0xFF1C1C1E, 0xFF2C2C2E, 0xFFF5F5F7, 0xFFFFFFFF, 0xFFA1A1A6),
-    ),
-    Winter(
-        "winter", "Winter", PresetKind.SEASON, R.drawable.bg_winter,
-        "Winter Groundswell - Snapper Rocks",
-        pal(0xFF0B0B0D, 0xFF1C1C1E, 0xFF2C2C2E, 0xFFF5F5F7, 0xFFFFFFFF, 0xFFA1A1A6),
-    ),
-    Spring(
-        "spring", "Spring", PresetKind.SEASON, R.drawable.bg_spring,
-        "Spring Crop - Canola Country",
-        pal(0xFF0B0B0D, 0xFF1C1C1E, 0xFF2C2C2E, 0xFFF5F5F7, 0xFFFFFFFF, 0xFFA1A1A6),
-    ),
-    Christmas(
-        "christmas", "Christmas", PresetKind.HOLIDAY, R.drawable.bg_christmas,
-        "Christmas on the Sand - Noosa",
-        pal(0xFF0B0B0D, 0xFF1C1C1E, 0xFF2C2C2E, 0xFFF5F5F7, 0xFFFFFFFF, 0xFFA1A1A6),
-    ),
-    NewYear(
-        "newyear", "New Year", PresetKind.HOLIDAY, R.drawable.bg_newyear,
-        "Fireworks Over the Harbour - Midnight",
-        pal(0xFF0B0B0D, 0xFF1C1C1E, 0xFF2C2C2E, 0xFFF5F5F7, 0xFFFFFFFF, 0xFFA1A1A6),
-    ),
-    AustraliaDay(
-        "australiaday", "Australia Day", PresetKind.HOLIDAY, R.drawable.bg_australiaday,
-        "The Flag at Sunset - Australia Day",
-        pal(0xFF0B0B0D, 0xFF1C1C1E, 0xFF2C2C2E, 0xFFF5F5F7, 0xFFFFFFFF, 0xFFA1A1A6),
-    ),
-    Easter(
-        "easter", "Easter", PresetKind.HOLIDAY, R.drawable.bg_easter,
-        "Easter Egg Hunt - Long Weekend",
-        pal(0xFF0B0B0D, 0xFF1C1C1E, 0xFF2C2C2E, 0xFFF5F5F7, 0xFFFFFFFF, 0xFFA1A1A6),
-    ),
-    Anzac(
-        "anzac", "Anzac Day", PresetKind.HOLIDAY, R.drawable.bg_anzac,
-        "Poppies - Lest We Forget",
-        pal(0xFF0B0B0D, 0xFF1C1C1E, 0xFF2C2C2E, 0xFFF5F5F7, 0xFFFFFFFF, 0xFFA1A1A6),
-    ),
-    LabourDay(
-        "labourday", "Labour Day", PresetKind.HOLIDAY, R.drawable.bg_labourday,
-        "Eight-Hour Day - Story Bridge",
-        pal(0xFF0B0B0D, 0xFF1C1C1E, 0xFF2C2C2E, 0xFFF5F5F7, 0xFFFFFFFF, 0xFFA1A1A6),
-    ),
-    KingsBirthday(
-        "kingsbirthday", "King's Birthday", PresetKind.HOLIDAY, R.drawable.bg_kingsbirthday,
-        "Royal Long Weekend - Jacaranda Season",
-        pal(0xFF0B0B0D, 0xFF1C1C1E, 0xFF2C2C2E, 0xFFF5F5F7, 0xFFFFFFFF, 0xFFA1A1A6),
-    ),
-    Halloween(
-        "halloween", "Halloween", PresetKind.HOLIDAY, R.drawable.bg_halloween,
-        "Jack-O'-Lantern - Halloween Night",
-        pal(0xFF0B0B0D, 0xFF1C1C1E, 0xFF2C2C2E, 0xFFF5F5F7, 0xFFFFFFFF, 0xFFA1A1A6),
-    ),
-}
+val DesignPalette = ImagePalette(
+    0xFF000000.toInt(), // night
+    0xFF0D0D0D.toInt(), // panel
+    0xFF1A1A1A.toInt(), // panelHi
+    0xFFF5F5F7.toInt(), // accent (white)
+    0xFFF5F5F7.toInt(), // accentStrong (same accent)
+    0xFF8A8A8A.toInt(), // secondary
+)
 
-object Presets {
+val DesignArt = R.drawable.splash_bg
+const val DesignScene = "AUSSIE"
 
-    const val AUTO = "auto"
 
-    val seasons: List<ThemePreset> get() = ThemePreset.entries.filter { it.kind == PresetKind.SEASON }
-    val holidays: List<ThemePreset> get() = ThemePreset.entries.filter { it.kind == PresetKind.HOLIDAY }
 
-    fun resolve(preference: String, today: LocalDate = LocalDate.now()): ThemePreset {
-        if (preference != AUTO) {
-            ThemePreset.entries.firstOrNull { it.key == preference }?.let { return it }
-        }
-        return automatic(today)
-    }
-
-    /**
-     * Holidays run for their lead-up week and win over the surf seasons.
-     * Queensland dates: Labour Day is the first Monday in May, the King's
-     * Birthday the first Monday in October. Anzac Day itself beats Easter
-     * in the years the two collide.
-     */
-    fun automatic(today: LocalDate): ThemePreset {
-        val md = today.monthValue * 100 + today.dayOfMonth
-        val easter = easterSunday(today.year)
-        val labour = firstMonday(today.year, 5)
-        val kings = firstMonday(today.year, 10)
-        fun within(start: LocalDate, end: LocalDate) = !today.isBefore(start) && !today.isAfter(end)
-        return when {
-            md == 425 -> ThemePreset.Anzac
-            within(easter.minusDays(7), easter.plusDays(1)) -> ThemePreset.Easter
-            md in 419..424 -> ThemePreset.Anzac
-            within(labour.minusDays(6), labour) -> ThemePreset.LabourDay
-            within(kings.minusDays(6), kings) -> ThemePreset.KingsBirthday
-            md in 1017..1031 -> ThemePreset.Halloween
-            md in 1201..1226 -> ThemePreset.Christmas
-            md >= 1227 || md <= 102 -> ThemePreset.NewYear
-            md in 119..126 -> ThemePreset.AustraliaDay
-            today.monthValue == 12 || today.monthValue <= 2 -> ThemePreset.Summer
-            today.monthValue in 3..5 -> ThemePreset.Autumn
-            today.monthValue in 6..8 -> ThemePreset.Winter
-            else -> ThemePreset.Spring
-        }
-    }
-
-    fun firstMonday(year: Int, month: Int): LocalDate =
-        LocalDate.of(year, month, 1).with(TemporalAdjusters.firstInMonth(DayOfWeek.MONDAY))
-
-    /** Anonymous Gregorian algorithm. Correct for 1583 onward. */
-    fun easterSunday(year: Int): LocalDate {
-        val a = year % 19
-        val b = year / 100
-        val c = year % 100
-        val d = b / 4
-        val e = b % 4
-        val f = (b + 8) / 25
-        val g = (b - f) / 3
-        val h = (19 * a + b - d - g + 15) % 30
-        val i = c / 4
-        val k = c % 4
-        val l = (32 + 2 * e + 2 * i - h - k) % 7
-        val m = (a + 11 * h + 22 * l) / 451
-        val month = (h + l - 7 * m + 114) / 31
-        val day = ((h + l - 7 * m + 114) % 31) + 1
-        return LocalDate.of(year, month, day)
-    }
-}

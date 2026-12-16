@@ -20,6 +20,8 @@ import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.res.stringResource
+import com.aussie.tv.R
 import com.aussie.tv.data.Reminder
 import com.aussie.tv.data.hhmm
 import kotlinx.coroutines.delay
@@ -49,16 +51,16 @@ fun ReminderBanner(
             .border(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.7f), RoundedCornerShape(Radii.xl))
             .padding(Overlay.pad),
     ) {
-        Txt("Reminder - ${hhmm(reminder.start)}", slab(11.sp, MaterialTheme.colorScheme.primary, 2.2.sp), maxLines = 1)
+        Txt(stringResource(R.string.reminder_banner_title, hhmm(reminder.start)), labelCaps(11.sp, MaterialTheme.colorScheme.primary, 2.2.sp), maxLines = 1)
         Spacer(Modifier.height(Space.xs))
         Txt(reminder.title, display(24.sp, MaterialTheme.colorScheme.onSurface, 0.6.sp), maxLines = 2)
         Spacer(Modifier.height(Space.xxs))
-        Txt("Now on ${reminder.channelName}", cond(13.sp, MaterialTheme.colorScheme.onSurfaceVariant, 0.6.sp), maxLines = 1)
+        Txt(stringResource(R.string.reminder_banner_now_on, reminder.channelName), cond(13.sp, MaterialTheme.colorScheme.onSurfaceVariant, 0.6.sp), maxLines = 1)
         Spacer(Modifier.height(Overlay.gap))
         Row(verticalAlignment = Alignment.CenterVertically) {
-            PrimaryButton("Watch", onWatch, Modifier.focusRequester(watchFocus), glyph = Glyph.Play)
+            PrimaryButton(stringResource(R.string.action_watch), onWatch, Modifier.focusRequester(watchFocus), glyph = Glyph.Play)
             Spacer(Modifier.width(Space.xs))
-            GhostButton("Dismiss", onDismiss, glyph = Glyph.Close)
+            GhostButton(stringResource(R.string.action_dismiss), onDismiss, glyph = Glyph.Close)
         }
     }
 }

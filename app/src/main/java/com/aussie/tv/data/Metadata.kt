@@ -2,6 +2,7 @@ package com.aussie.tv.data
 
 import org.json.JSONArray
 import org.json.JSONObject
+import java.net.URLEncoder
 
 data class TmdbTitle(
     val id: Long,
@@ -46,7 +47,8 @@ object MetadataRepository {
         val key = prefs.tmdbKey.trim()
         val token = prefs.tmdbToken.trim().ifBlank { key.takeIf { it.length > 40 }.orEmpty() }
         val apiKey = key.takeIf { it.isNotBlank() && it.length <= 40 }
-        val keyUrl = url + (if ('?' in url) "&" else "?") + "api_key=" + apiKey.orEmpty()
+        val encodedKey = apiKey?.let { URLEncoder.encode(it, "UTF-8") }.orEmpty()
+        val keyUrl = url + (if ('?' in url) "&" else "?") + "api_key=" + encodedKey
         if (token.isBlank()) return Net.get(keyUrl)
         val viaToken = attempt { Net.get(url, mapOf("Authorization" to "Bearer $token")) }
         val failure = viaToken.exceptionOrNull() ?: return viaToken.getOrThrow()
@@ -135,9 +137,12 @@ object MetadataRepository {
     }
 
     suspend fun fanartMovie(prefs: Prefs, tmdbId: Long): List<String> = withContextIO {
-        if (prefs.fanartKey.isBlank()) return@withContextIO emptyList()
-        val json = attempt { Net.get("https://webservice.fanart.tv/v3/movies/$tmdbId?api_key=${prefs.fanartKey}") }.getOrNull() ?: return@withContextIO emptyList()
-        val obj = JSONObject(json)
+        val key = prefs.fanartKey.trim()
+        if (key.isBlank()) return@withContextIO emptyList()
+        val obj = attempt {
+            val encoded = URLEncoder.encode(key, "UTF-8")
+            JSONObject(Net.get("https://webservice.fanart.tv/v3/movies/$tmdbId?api_key=$encoded"))
+        }.getOrNull() ?: return@withContextIO emptyList()
         val out = ArrayList<String>()
         obj.optJSONArray("hdmovielogo")?.let { arr -> (0 until arr.length()).mapTo(out) { arr.optJSONObject(it)?.str("url").orEmpty() } }
         obj.optJSONArray("movieposter")?.let { arr -> (0 until arr.length()).mapTo(out) { arr.optJSONObject(it)?.str("url").orEmpty() } }

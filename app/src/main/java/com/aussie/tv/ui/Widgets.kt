@@ -60,6 +60,7 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.text.input.TextFieldLineLimits
 import androidx.compose.foundation.text.input.rememberTextFieldState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -97,6 +98,7 @@ import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
@@ -113,6 +115,7 @@ import androidx.compose.ui.window.DialogProperties
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withLock
@@ -121,7 +124,17 @@ import kotlinx.coroutines.withContext
 import java.util.concurrent.ConcurrentHashMap
 import kotlin.math.max
 
-const val UA = com.aussie.tv.data.Net.UA
+private val MIN_TEXT_SP = 11.sp
+
+/** Keeps the screen awake while a playback surface is composed; clears on leave. */
+@Composable
+fun KeepScreenOn() {
+    val view = LocalView.current
+    DisposableEffect(view) {
+        view.keepScreenOn = true
+        onDispose { view.keepScreenOn = false }
+    }
+}
 
 @Composable
 fun Txt(
@@ -134,15 +147,25 @@ fun Txt(
 ) {
     // Shrink to fit instead of clipping: the callers pick the size they want, and a
     // long name or a crowded row steps the text down rather than losing its end.
-    // Never shrink below 11sp - smaller than that is unreadable from a couch.
-    val fit = remember(style.fontSize) {
-        style.fontSize.takeIf { it.isSp }?.let { size ->
-            val floor = if (size * 0.8f < 11.sp) 11.sp else size * 0.8f
-            if (floor >= size) null
-            else TextAutoSize.StepBased(minFontSize = floor, maxFontSize = size, stepSize = 1.sp)
+    // 11sp is the floor in both directions: a caller that asks for less is lifted to
+    // it, because smaller than that is unreadable from a couch. An earlier version only
+    // capped the shrink, so a size under 11sp put the floor above the size, switched
+    // auto-sizing off, and drew at the small size it was told to avoid.
+    val sized = remember(style) {
+        val size = style.fontSize
+        if (size.isSp && size < MIN_TEXT_SP) style.copy(fontSize = MIN_TEXT_SP) else style
+    }
+    val fit = remember(sized.fontSize) {
+        val size = sized.fontSize
+        // An unspecified size cannot be multiplied: ask before doing the arithmetic.
+        if (!size.isSp) {
+            null
+        } else {
+            val floor = if (size * 0.8f < MIN_TEXT_SP) MIN_TEXT_SP else size * 0.8f
+            if (floor < size) TextAutoSize.StepBased(minFontSize = floor, maxFontSize = size, stepSize = 1.sp) else null
         }
     }
-    val alignedStyle = if (style.textAlign == align) style else style.copy(textAlign = align)
+    val alignedStyle = if (sized.textAlign == align) sized else sized.copy(textAlign = align)
     if (text.none { it in INLINE_GLYPHS }) {
         BasicText(
             text = text,
@@ -178,7 +201,7 @@ fun Txt(
     BasicText(
         text = inline,
         modifier = modifier,
-        style = style.copy(textAlign = align),
+        style = alignedStyle,
         maxLines = maxLines,
         overflow = overflow,
         inlineContent = content,
@@ -231,9 +254,9 @@ fun Focusable(
     modifier: Modifier = Modifier,
     shape: androidx.compose.ui.graphics.Shape = RoundedCornerShape(Radii.md),
     baseBorder: Color = MaterialTheme.colorScheme.outlineVariant,
-    focusBorder: Color = Color.White.copy(alpha = 0.92f),
+    focusBorder: Color = MaterialTheme.colorScheme.focus,
     background: Color = MaterialTheme.colorScheme.surfaceContainer,
-    scaleTo: Float = 1.06f,
+    scaleTo: Float = FocusScale.card,
     onFocus: ((Boolean) -> Unit)? = null,
     onLongClick: (() -> Unit)? = null,
     onClick: () -> Unit,
@@ -249,33 +272,24 @@ fun Focusable(
     val hoverFocus = remember { FocusRequester() }
     val context = LocalContext.current
     val soundsOn = LocalClickSounds.current
-    val glassStyle = LocalGlassStyle.current
     val scaleState = animateFloatAsState(
         targetValue = if (focused) scaleTo else 1f,
         animationSpec = tween(durationMillis = 180),
         label = "focus-scale",
     )
-    // A shadow under a see-through surface shows as a dark slab inside the
-    // focus ring, so only opaque surfaces lift.
     val lifts = background.alpha >= 0.99f
     val ring = if (focused) focusBorder else baseBorder
-    val useGlassSurface = glassStyle != GlassStyle.Off && background == MaterialTheme.colorScheme.surfaceContainer
-    val effectiveBg = if (useGlassSurface) {
-        when (glassStyle) {
-            GlassStyle.Frosted -> background.copy(alpha = 0.72f)
-            GlassStyle.Crystal -> background.copy(alpha = 0.48f)
-            GlassStyle.Oled -> Color(0xFF0A0B0F).copy(alpha = 0.86f)
-            GlassStyle.Off -> background
-        }
-    } else {
-        background
-    }
+    val scrimColor = MaterialTheme.colorScheme.scrim
+    val effectiveBg = background
+    val currentOnLongClick = androidx.compose.runtime.rememberUpdatedState(onLongClick)
     if (okHeld) LaunchedEffect(Unit) {
         delay(LONG_PRESS_MS)
         // The press outlived the clock: it is a long press, not a click.
-        longKeyHandled = true
-        UiFeedback.playClick(context, soundsOn)
-        onLongClick?.invoke()
+        if (!longKeyHandled) {
+            longKeyHandled = true
+            UiFeedback.playClick(context, soundsOn)
+            currentOnLongClick.value?.invoke()
+        }
     }
 
     Box(
@@ -325,30 +339,13 @@ fun Focusable(
                 scaleY = s
             }
             .shadow(
-                elevation = if (focused && lifts && !useGlassSurface) 18.dp else 0.dp,
+                elevation = if (focused && lifts) 18.dp else 0.dp,
                 shape = shape,
-                ambientColor = Color.Black,
-                spotColor = Color.Black,
+                ambientColor = scrimColor,
+                spotColor = scrimColor,
             )
             .clip(shape)
             .background(effectiveBg)
-            .then(
-                if (useGlassSurface) {
-                    Modifier.drawWithCache {
-                        val sheen = Brush.linearGradient(
-                            listOf(
-                                Color.White.copy(alpha = if (glassStyle == GlassStyle.Crystal) 0.16f else 0.09f),
-                                Color.Transparent,
-                            ),
-                            start = Offset.Zero,
-                            end = Offset(size.width * 0.7f, size.height * 0.8f),
-                        )
-                        onDrawBehind { drawRect(sheen) }
-                    }
-                } else {
-                    Modifier
-                },
-            )
             .border(if (focused) 2.dp else 1.dp, ring, shape)
             .onFocusChanged {
                 val now = it.isFocused
@@ -364,8 +361,12 @@ fun Focusable(
                 indication = null,
                 onLongClick = onLongClick?.let { cb ->
                     {
-                        UiFeedback.playClick(context, soundsOn)
-                        cb()
+                        if (!longKeyHandled) {
+                            longKeyHandled = true
+                            okHeld = false
+                            UiFeedback.playClick(context, soundsOn)
+                            cb()
+                        }
                     }
                 },
                 onClick = {
@@ -388,9 +389,9 @@ fun PrimaryButton(
         modifier = modifier.height(Overlay.row),
         shape = RoundedCornerShape(Radii.pill),
         baseBorder = Color.Transparent,
-        focusBorder = Color.White.copy(alpha = 0.92f),
+        focusBorder = MaterialTheme.colorScheme.focus,
         background = MaterialTheme.colorScheme.primary,
-        scaleTo = 1.05f,
+        scaleTo = FocusScale.card,
         onClick = onClick,
     ) {
         Row(
@@ -438,7 +439,8 @@ fun BarActions(
         fun sizeOf(text: String, pad: Dp): Dp =
             with(density) { measurer.measure(text.uppercase(), style).size.width.toDp() } + pad + 6.dp
         val widths = actions.map { sizeOf(it.label, if (it.primary) 52.dp else 48.dp) + if (it.glyph) 30.dp else 0.dp }
-        val moreWidth = sizeOf("more", 48.dp)
+        val moreLabel = stringResource(R.string.widget_more)
+        val moreWidth = sizeOf(moreLabel, 48.dp)
 
         fun rowWidth(count: Int): Dp {
             if (count <= 0) return 0.dp
@@ -459,13 +461,13 @@ fun BarActions(
             horizontalArrangement = Arrangement.spacedBy(gap),
         ) {
             actions.take(shown).forEach { it.content() }
-            if (overflow) GhostButton("more", { open = true })
+            if (overflow) GhostButton(moreLabel, { open = true })
         }
 
         if (open) {
             DialogFrame(onDismiss = { open = false }, width = 520.dp) {
                 Column {
-                    Txt("MORE", slab(11.sp, MaterialTheme.colorScheme.primary, 2.4.sp), maxLines = 1)
+                    Txt(stringResource(R.string.widget_more_title), labelCaps(11.sp, MaterialTheme.colorScheme.primary, 2.4.sp), maxLines = 1)
                     Spacer(Modifier.height(Overlay.gap))
                     actions.drop(shown).forEach { action ->
                         PrimaryButton(action.label, {
@@ -490,10 +492,10 @@ fun GhostButton(
     Focusable(
         modifier = modifier.height(Overlay.row),
         shape = RoundedCornerShape(Radii.pill),
-        baseBorder = Color.White.copy(alpha = 0.16f),
-        focusBorder = Color.White.copy(alpha = 0.92f),
-        background = Color.White.copy(alpha = 0.08f),
-        scaleTo = 1.05f,
+        baseBorder = MaterialTheme.colorScheme.outline,
+        focusBorder = MaterialTheme.colorScheme.focus,
+        background = MaterialTheme.colorScheme.outlineVariant,
+        scaleTo = FocusScale.card,
         onClick = onClick,
     ) {
         Row(
@@ -518,9 +520,10 @@ fun GhostButton(
 fun BackButton(
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
-    text: String = "back",
+    text: String? = null,
 ) {
-    GhostButton(text, onClick, modifier, glyph = Glyph.Back)
+    // Resolved here rather than as a default argument: a composable call is not allowed there.
+    GhostButton(text ?: stringResource(R.string.action_back_short), onClick, modifier, glyph = Glyph.Back)
 }
 
 @Composable
@@ -538,22 +541,23 @@ fun SegmentBar(
             // A selected-but-unfocused segment is a tint, because when both used
             // the same white fill the focus ring disappeared into it.
             var focused by remember(option) { mutableStateOf(false) }
+            val accent = MaterialTheme.colorScheme.accentStrong
             Focusable(
                 modifier = Modifier.height(44.dp),
                 shape = RoundedCornerShape(Radii.md),
                 baseBorder = if (active) {
-                    MaterialTheme.colorScheme.primary.copy(alpha = 0.85f)
+                    accent.copy(alpha = 0.85f)
                 } else {
                     MaterialTheme.colorScheme.outlineVariant
                 },
                 focusBorder = MaterialTheme.colorScheme.focus,
                 background = when {
                     focused -> MaterialTheme.colorScheme.primary
-                    active -> MaterialTheme.colorScheme.primary.copy(alpha = 0.16f)
+                    active -> accent.copy(alpha = 0.18f)
                     else -> Color.Transparent
                 },
                 onFocus = { focused = it },
-                scaleTo = 1.03f,
+                scaleTo = FocusScale.chip,
                 onClick = { onSelect(option) },
             ) {
                 Row(
@@ -569,8 +573,8 @@ fun SegmentBar(
                         cond(
                             12.sp,
                             when {
-                                focused -> MaterialTheme.colorScheme.background
-                                active -> MaterialTheme.colorScheme.primary
+                                focused -> MaterialTheme.colorScheme.onPrimary
+                                active -> accent
                                 else -> MaterialTheme.colorScheme.onSurfaceVariant
                             },
                             1.8.sp,
@@ -586,9 +590,9 @@ fun SegmentBar(
 @Composable
 fun SectionTitle(index: String, title: String, trailing: String? = null) {
     Row(verticalAlignment = Alignment.CenterVertically) {
-        Txt(index, cond(13.sp, MaterialTheme.colorScheme.primary, 2.sp), maxLines = 1)
+        Txt(index, cond(13.sp, MaterialTheme.colorScheme.accentStrong, 2.sp), maxLines = 1)
         Spacer(Modifier.width(Space.xs))
-        Box(Modifier.width(2.dp).height(14.dp).background(MaterialTheme.colorScheme.primary))
+        Box(Modifier.width(2.dp).height(14.dp).background(MaterialTheme.colorScheme.accentStrong))
         Spacer(Modifier.width(Space.sm))
         Txt(title.uppercase(), cond(21.sp, MaterialTheme.colorScheme.onSurface, 3.4.sp), maxLines = 1)
         Spacer(Modifier.width(Overlay.pad))
@@ -666,7 +670,7 @@ fun IconLabel(
 /** Star + score, the rating badge on posters and tiles. */
 @Composable
 fun RatingBadge(rating: String, style: TextStyle, modifier: Modifier = Modifier, iconSize: Dp = 11.dp) {
-    IconLabel(Glyph.Star, rating, style, MaterialTheme.colorScheme.primary, modifier, iconSize)
+    IconLabel(Glyph.Star, rating, style, MaterialTheme.colorScheme.accentStrong, modifier, iconSize)
 }
 
 @Composable
@@ -694,66 +698,70 @@ private val imageInFlightMutex = Mutex()
 private val imageInFlight = HashMap<String, CompletableDeferred<ImageBitmap?>>()
 private val imageFailedAt = ConcurrentHashMap<String, Long>()
 private const val IMAGE_FAIL_TTL_MS = 3 * 60_000L
+private val imageFetchScope = kotlinx.coroutines.CoroutineScope(
+    kotlinx.coroutines.SupervisorJob() + Dispatchers.IO,
+)
 
 /** [maxPx] keeps small art small: a 24 dp crest must not fill the cache at 720 px. */
 private suspend fun fetchImage(url: String, maxPx: Int = 720): ImageBitmap? {
-    val cacheKey = "$url@$maxPx"
+    val safeMaxPx = maxPx.coerceAtLeast(1)
+    val cacheKey = "$url@$safeMaxPx"
     imageCache.get(cacheKey)?.let { return it }
     val now = System.currentTimeMillis()
     imageFailedAt[cacheKey]?.let { failed ->
         if (now - failed < IMAGE_FAIL_TTL_MS) return null
         imageFailedAt.remove(cacheKey, failed)
     }
-    var leader = false
+    // Run the actual fetch on imageFetchScope so one caller leaving composition/Crossfade
+    // never cancels the download and poisons concurrent followers waiting on the same URL.
     val deferred = imageInFlightMutex.withLock {
-        imageInFlight[cacheKey] ?: CompletableDeferred<ImageBitmap?>().also {
-            imageInFlight[cacheKey] = it
-            leader = true
-        }
-    }
-    if (!leader) return deferred.await()
-    val result = try {
-        imagePermits.withPermit {
-            withContext(Dispatchers.IO) {
-                com.aussie.tv.data.attempt {
-                    val bytes = com.aussie.tv.data.Net.bytes(url, timeoutMs = 12_000)
-                    val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-                    BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
-                    if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return@attempt null
-                    var sample = 1
-                    while (bounds.outWidth / (sample * 2) >= maxPx || bounds.outHeight / (sample * 2) >= maxPx) {
-                        sample *= 2
+        imageInFlight[cacheKey] ?: CompletableDeferred<ImageBitmap?>().also { created ->
+            imageInFlight[cacheKey] = created
+            imageFetchScope.launch {
+                var result: ImageBitmap? = null
+                try {
+                    result = imagePermits.withPermit {
+                        com.aussie.tv.data.attempt {
+                            val bytes = com.aussie.tv.data.Net.bytes(url, timeoutMs = 12_000)
+                            val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                            BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
+                            if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return@attempt null
+                            var sample = 1
+                            while (bounds.outWidth / (sample * 2) >= safeMaxPx || bounds.outHeight / (sample * 2) >= safeMaxPx) {
+                                sample *= 2
+                            }
+                            val opts = BitmapFactory.Options().apply { inSampleSize = sample }
+                            val raw = BitmapFactory.decodeByteArray(bytes, 0, bytes.size, opts) ?: return@attempt null
+                            val largest = max(raw.width, raw.height)
+                            val scaled = if (largest > safeMaxPx) {
+                                val ratio = safeMaxPx.toFloat() / largest
+                                Bitmap.createScaledBitmap(
+                                    raw,
+                                    max(1, (raw.width * ratio).toInt()),
+                                    max(1, (raw.height * ratio).toInt()),
+                                    true,
+                                ).also { if (it !== raw) raw.recycle() }
+                            } else {
+                                raw
+                            }
+                            scaled.asImageBitmap()
+                        }.getOrNull()
                     }
-                    val opts = BitmapFactory.Options().apply { inSampleSize = sample }
-                    val raw = BitmapFactory.decodeByteArray(bytes, 0, bytes.size, opts) ?: return@attempt null
-                    val largest = max(raw.width, raw.height)
-                    val scaled = if (largest > maxPx) {
-                        val ratio = maxPx.toFloat() / largest
-                        Bitmap.createScaledBitmap(
-                            raw,
-                            max(1, (raw.width * ratio).toInt()),
-                            max(1, (raw.height * ratio).toInt()),
-                            true,
-                        ).also { if (it !== raw) raw.recycle() }
+                    if (result != null) {
+                        imageCache.put(cacheKey, result)
+                        imageFailedAt.remove(cacheKey)
                     } else {
-                        raw
+                        if (imageFailedAt.size > 1024) imageFailedAt.clear()
+                        imageFailedAt[cacheKey] = System.currentTimeMillis()
                     }
-                    scaled.asImageBitmap()
-                }.getOrNull()
+                } finally {
+                    imageInFlightMutex.withLock { imageInFlight.remove(cacheKey, created) }
+                    created.complete(result)
+                }
             }
         }
-    } finally {
-        imageInFlightMutex.withLock { imageInFlight.remove(cacheKey) }
     }
-    if (result != null) {
-        imageCache.put(cacheKey, result)
-        imageFailedAt.remove(cacheKey)
-    } else {
-        if (imageFailedAt.size > 1024) imageFailedAt.clear()
-        imageFailedAt[cacheKey] = System.currentTimeMillis()
-    }
-    deferred.complete(result)
-    return result
+    return deferred.await()
 }
 
 /**
@@ -766,7 +774,7 @@ fun ArtPlate(modifier: Modifier = Modifier) {
     val high = MaterialTheme.colorScheme.surfaceContainerHigh
     val mid = MaterialTheme.colorScheme.surfaceContainer
     val bg = MaterialTheme.colorScheme.background
-    val keyLight = MaterialTheme.colorScheme.primary.copy(alpha = 0.12f)
+    val keyLight = MaterialTheme.colorScheme.accentStrong.copy(alpha = 0.16f)
     Spacer(
         modifier.drawWithCache {
             val base = Brush.verticalGradient(listOf(high, mid, bg))
@@ -794,14 +802,17 @@ fun RemoteImage(
 ) {
     val primary = url?.takeIf { it.isNotBlank() }
     val fallback = fallbackUrl?.takeIf { it.isNotBlank() }
-    val cached = primary?.let { imageCache.get("$it@$maxPx") }
-        ?: fallback?.let { imageCache.get("$it@$maxPx") }
-    var bitmap by remember(primary, fallback, maxPx) { mutableStateOf(cached) }
+    val primaryCached = primary?.let { imageCache.get("$it@$maxPx") }
+    val fallbackCached = fallback?.let { imageCache.get("$it@$maxPx") }
+    var bitmap by remember(primary, fallback, maxPx) { mutableStateOf(primaryCached ?: fallbackCached) }
     LaunchedEffect(primary, fallback, maxPx) {
-        if (bitmap == null && (primary != null || fallback != null)) {
-            val loaded = (if (primary != null) fetchImage(primary, maxPx) else null)
+        if (primary != null && primaryCached == null) {
+            val loaded = fetchImage(primary, maxPx)
+                ?: fallbackCached
                 ?: (if (fallback != null && fallback != primary) fetchImage(fallback, maxPx) else null)
-            bitmap = loaded
+            if (loaded != null) bitmap = loaded
+        } else if (bitmap == null && fallback != null) {
+            bitmap = fetchImage(fallback, maxPx)
         }
     }
     Box(modifier = modifier, contentAlignment = Alignment.Center) {
@@ -856,47 +867,10 @@ fun monogram(name: String): String {
     }
 }
 
-/**
- * What sits behind every screen: Sofadrop's movie still while one is being
- * served, and the theme's own gradient plate when none is - the palette keeps
- * the colours, the plate keeps the depth, neither draws a photograph. Two
- * scrims only: one vertical run that keeps the page header and the bottom rows
- * readable, and one across the left column where the type sits.
- */
 @Composable
-fun Backdrop(wallpaper: ImageBitmap? = null) {
-    Box(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) {
-        Crossfade(targetState = wallpaper, label = "backdrop") { live ->
-            if (live != null) {
-                Image(
-                    bitmap = live,
-                    contentDescription = null,
-                    modifier = Modifier.fillMaxSize(),
-                    contentScale = ContentScale.Crop,
-                )
-            } else {
-                ArtPlate(Modifier.fillMaxSize())
-            }
-        }
-        Box(
-            Modifier.fillMaxSize().background(
-                Brush.verticalGradient(
-                    0f to MaterialTheme.colorScheme.background.copy(alpha = 0.76f),
-                    0.40f to MaterialTheme.colorScheme.background.copy(alpha = 0.50f),
-                    1f to MaterialTheme.colorScheme.background.copy(alpha = 0.90f),
-                ),
-            ),
-        )
-        Box(
-            Modifier.fillMaxSize().background(
-                Brush.horizontalGradient(
-                    listOf(MaterialTheme.colorScheme.background.copy(alpha = 0.72f), Color.Transparent, MaterialTheme.colorScheme.background.copy(alpha = 0.30f)),
-                ),
-            ),
-        )
-    }
+fun Backdrop() {
+    Box(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background))
 }
-
 @Composable
 fun EmptyPanel(
     title: String,
@@ -911,7 +885,6 @@ fun EmptyPanel(
                 shape = RoundedCornerShape(Radii.md),
                 fallbackFill = MaterialTheme.colorScheme.surfaceContainer,
                 borderColor = MaterialTheme.colorScheme.outlineVariant,
-                elevated = false,
             )
             .padding(Overlay.pad),
         verticalAlignment = Alignment.CenterVertically,
@@ -975,11 +948,11 @@ fun DialogFrame(
     // The extra 24 dp at each end stops a tall dialog touching the very top and
     // bottom of the picture, where a television may crop it.
     val screenHeight = LocalConfiguration.current.screenHeightDp.dp
-    val maxDialogHeight = if (topAligned) {
+    val maxDialogHeight = (if (topAligned) {
         screenHeight * 0.5f - 24.dp
     } else {
         screenHeight - (SAFE_TOP * 2) - 48.dp
-    }
+    }).coerceAtLeast(120.dp)
     val scrollState = rememberScrollState()
     Dialog(
         onDismissRequest = onDismiss,
@@ -1008,7 +981,6 @@ fun DialogFrame(
                         shape = RoundedCornerShape(Radii.lg),
                         fallbackFill = MaterialTheme.colorScheme.surfaceContainer,
                         borderColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.55f),
-                        elevated = true,
                     )
                     .padding(Overlay.panel)
                     .then(if (scroll) Modifier.verticalScroll(scrollState) else Modifier),
@@ -1066,7 +1038,7 @@ fun TextInputDialog(
             Modifier
                 .fillMaxWidth()
                 .border(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.5f), RoundedCornerShape(Radii.sm))
-                .background(MaterialTheme.colorScheme.background.copy(alpha = 0.4f))
+                .background(MaterialTheme.colorScheme.background.copy(alpha = 0.4f), RoundedCornerShape(Radii.sm))
                 .padding(horizontal = Overlay.pad, vertical = Overlay.gap),
         ) {
             if (field.text.isEmpty()) {
@@ -1171,7 +1143,7 @@ fun LoadingPanel(
                 label = "sweep",
             )
             Box(Modifier.fillMaxWidth().height(2.dp).background(MaterialTheme.colorScheme.outlineVariant)) {
-                Box(Modifier.fillMaxWidth(sweep).height(2.dp).background(MaterialTheme.colorScheme.primary))
+                Box(Modifier.fillMaxWidth(sweep).height(2.dp).background(MaterialTheme.colorScheme.accentStrong))
             }
         } else {
             Txt(
@@ -1186,7 +1158,7 @@ fun LoadingPanel(
             if (onRetry != null || onBack != null) {
                 Spacer(Modifier.height(12.dp))
                 Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                    if (onRetry != null) PrimaryButton("Try again", onRetry, glyph = Glyph.Refresh)
+                    if (onRetry != null) PrimaryButton(stringResource(R.string.action_try_again), onRetry, glyph = Glyph.Refresh)
                     if (onBack != null) BackButton(onBack)
                 }
             }

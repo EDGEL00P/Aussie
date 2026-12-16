@@ -78,8 +78,10 @@ object ChannelHygiene {
     private val RANK_HD = Regex("(^|[^a-z0-9])(hd|720p|720i|720)([^a-z0-9]|$)")
     private val RANK_SD = Regex("(^|[^a-z0-9])(sd|576p|480p)([^a-z0-9]|$)")
 
-    /** Provider tags in front of the real name: "VIP OLYMPICS", "VOD ESPN". */
-    private val PROVIDER_TAG = Regex("(?i)\\b(?:vip|vod|backup|bk|raw|test)\\b")
+    /** Provider tags in front of the real name: "VIP OLYMPICS", "VOD ESPN".
+     *  They are written in capitals; a title-case word such as "Test Cricket"
+     *  or "WWE Raw" is part of the name, not a tag. */
+    private val PROVIDER_TAG = Regex("(?i)\\b(?:vip|vod|backup|bk)\\b|(?-i)\\b(?:RAW|TEST)\\b")
 
     /** Backup/relay markers: "[BK]", "[BK1]", "[KM]", "(BACKUP)". The copy merges as a variant. */
     private val BACKUP_TAG = Regex("(?i)[\\[(]\\s*(?:bk\\d*|km\\d*|backup\\s*\\d*|alt\\s*\\d*|b\\d)\\s*[\\])]")
@@ -268,7 +270,7 @@ object ChannelHygiene {
                     clear()
                     set(y, month, day, 23, 59)
                 }.timeInMillis
-            }.first { it <= horizon }
+            }.firstOrNull { it <= horizon } ?: return false
             return end + EVENT_GRACE_MS < now
         }
         return false
@@ -304,7 +306,14 @@ object ChannelHygiene {
             if (isForeignScript(channel.name)) return@filterIndexed false
             val key = channel.group.trim().lowercase()
             val yes = english[key] ?: 0
-            yes > 0 && yes >= (foreign[key] ?: 0)
+            val no = foreign[key] ?: 0
+            // A group with no tagged members: its own name decides. "EU | UKRAINE"
+            // is foreign; a plain "Documentaries" is local and keeps its channels.
+            if (yes == 0 && no == 0) {
+                val named = groupMarket(channel.group)
+                return@filterIndexed named == null || named in ENGLISH_SCOPES
+            }
+            yes > 0 && yes >= no
         }
     }
 
@@ -362,6 +371,17 @@ object ChannelHygiene {
             ?.takeIf { it in COUNTRIES }
     }
 
+    /** A market named by the group itself, e.g. "EU | UKRAINE" or "AM | USA SPORTS". */
+    private fun groupMarket(group: String): String? {
+        val text = group.trim().lowercase()
+        if (text in COUNTRIES) return canonicalScope(text)
+        for (part in text.split('|', ':', '-')) {
+            val word = part.trim().substringBefore(' ')
+            if (word in COUNTRIES) return canonicalScope(word)
+        }
+        return null
+    }
+
     /** A guide id often ends in the market: "bbc1.uk", "tsn1.ca", "espn.us". */
     private fun idMarket(id: String): String? {
         val clean = id.trim().lowercase()
@@ -393,11 +413,12 @@ object ChannelHygiene {
             val first = m.groupValues[1].lowercase()
             val second = m.groupValues[2].lowercase()
             if (first in COUNTRIES) return first
-            if (second !in NON_MARKET_PREFIXES) return second
+            if (second in COUNTRIES) return second
         }
         PANEL_CODE.find(trimmed)?.let { m ->
             val code = m.groupValues[1].lowercase()
-            if (code !in NON_MARKET_PREFIXES) return code
+            // Only a known market counts: "CTV|" or "RTE|" is a network, not a country.
+            if (code in COUNTRIES) return code
         }
         return null
     }

@@ -48,6 +48,45 @@ object SportTeams {
 
     private val PLACEHOLDER_ALIASES = setOf("tbd", "tbd home", "tbd away", "null")
 
+    /** Native European city spellings -> English so stream/EPG and ESPN names always agree (Teamarr #797). */
+    private val CITY_TRANSLATIONS: Map<String, String> = mapOf(
+        "munchen" to "munich",
+        "koln" to "cologne",
+        "nurnberg" to "nuremberg",
+        "kobenhavn" to "copenhagen",
+        "goteborg" to "gothenburg",
+        "praha" to "prague",
+        "wien" to "vienna",
+        "milano" to "milan",
+        "torino" to "turin",
+        "roma" to "rome",
+        "napoli" to "naples",
+        "firenze" to "florence",
+        "genova" to "genoa",
+        "sevilla" to "seville",
+        "moskva" to "moscow",
+        "warszawa" to "warsaw",
+        "lisboa" to "lisbon",
+        "athina" to "athens",
+        "bruxelles" to "brussels",
+        "antwerpen" to "antwerp",
+    )
+
+    /**
+     * Conservative repair for double-encoded UTF-8 mojibake (e.g. "MÃ¼nchen" -> "München").
+     * Only applies when the text looks mojibake-damaged (`Ã`/`Â` followed by Latin-1 high byte)
+     * and the Latin-1 -> UTF-8 round-trip produces valid text with no U+FFFD replacement chars.
+     */
+    internal fun repairMojibake(text: String): String {
+        if (text.isEmpty() || ('Ã' !in text && 'Â' !in text)) return text
+        // Every char must fit in ISO-8859-1 for a lossless round-trip.
+        for (i in 0 until text.length) {
+            if (text[i].code > 0xFF) return text
+        }
+        val repaired = String(text.toByteArray(Charsets.ISO_8859_1), Charsets.UTF_8)
+        return if ('\uFFFD' in repaired || repaired.length >= text.length) text else repaired
+    }
+
     /**
      * Lower is better. A national league beats a cup, and a cup beats a
      * continental competition, so "Arsenal v Chelsea" resolves to the league
@@ -60,21 +99,22 @@ object SportTeams {
         else -> 0
     }
 
-    /** Lowercase ASCII-folded words; a guide title and an alias are cut the same way. */
+    /** Lowercase ASCII-folded words with mojibake repair, apostrophe collapse, and city translations. */
     fun tokens(text: String): List<String> {
-        val len = text.length
+        val repaired = repairMojibake(text)
+        val len = repaired.length
         var asciiOnly = true
         for (i in 0 until len) {
-            if (text[i].code >= 128) {
+            if (repaired[i].code >= 128) {
                 asciiOnly = false
                 break
             }
         }
         val source = if (asciiOnly) {
-            text
+            repaired
         } else {
             java.text.Normalizer.normalize(
-                text.lowercase(Locale.US)
+                repaired.lowercase(Locale.US)
                     .replace("ß", "ss")
                     .replace("ø", "o")
                     .replace("æ", "ae")
@@ -85,23 +125,43 @@ object SportTeams {
         }
         val out = ArrayList<String>(8)
         val sb = StringBuilder(16)
+        fun flush() {
+            if (sb.isEmpty()) return
+            val w = sb.toString()
+            sb.setLength(0)
+            out.add(CITY_TRANSLATIONS[w] ?: w)
+        }
         for (i in 0 until source.length) {
             val raw = source[i]
+            // Collapse apostrophes without splitting ("O'Reilly" -> "oreilly", "Nott'm" -> "nottm").
+            if (raw == '\'' || raw == '\u2019' || raw == '`') continue
             val c = if (raw in 'A'..'Z') (raw.code + 32).toChar() else raw
             if ((c in 'a'..'z') || (c in '0'..'9')) {
                 sb.append(c)
-            } else if (sb.isNotEmpty()) {
-                out.add(sb.toString())
-                sb.setLength(0)
+            } else {
+                flush()
             }
         }
-        if (sb.isNotEmpty()) out.add(sb.toString())
+        flush()
         return out
     }
 
-    private val BY_FIRST: Map<String, List<Alias>> by lazy {
+    private class TeamDirectory(
+        val byFirst: Map<String, List<Alias>>,
+        /** Normalized full club name -> all league keys that club plays in (for veto-only cross-sport checks). */
+        val leaguesByFullName: Map<String, Set<String>>,
+        /** "leagueKey|normalizedFullName" -> all known alias token lists for that club. */
+        val aliasesByLeagueTeam: Map<String, List<List<String>>>,
+        /** Normalized full name -> all known alias token lists across leagues. */
+        val aliasesByFullName: Map<String, List<List<String>>>,
+    )
+
+    private val DIRECTORY: TeamDirectory by lazy {
         val teams = HashMap<String, MutableList<String>>()
         val rows = ArrayList<Triple<String, String, List<String>>>()
+        val leaguesByName = HashMap<String, MutableSet<String>>()
+        val byLeagueTeam = HashMap<String, MutableList<List<String>>>()
+        val byFull = HashMap<String, MutableList<List<String>>>()
         for (chunk in RAW) {
             for (line in chunk.lines()) {
                 if (line.isBlank()) continue
@@ -114,6 +174,19 @@ object SportTeams {
                     .filter { it.isNotBlank() && it.lowercase(Locale.US) !in PLACEHOLDER_ALIASES }
                 if (aliases.isEmpty()) continue
                 rows += Triple(leagueKey, name, aliases)
+                val fullKey = tokens(name).joinToString(" ")
+                if (fullKey.isNotEmpty()) {
+                    leaguesByName.getOrPut(fullKey) { HashSet() }.add(leagueKey)
+                    val ltList = byLeagueTeam.getOrPut("$leagueKey|$fullKey") { ArrayList() }
+                    val fList = byFull.getOrPut(fullKey) { ArrayList() }
+                    for (alias in aliases) {
+                        val toks = tokens(alias)
+                        if (toks.isNotEmpty()) {
+                            if (toks !in ltList) ltList.add(toks)
+                            if (toks !in fList) fList.add(toks)
+                        }
+                    }
+                }
                 for (alias in aliases) teams.getOrPut("$leagueKey|$alias") { ArrayList() }.add(name)
             }
         }
@@ -123,12 +196,60 @@ object SportTeams {
             for (alias in aliases) {
                 // A name shared by two clubs of one league cannot pick a club.
                 if (teams["$leagueKey|$alias"]?.size != 1) continue
-                val words = alias.split(' ').filter { it.isNotEmpty() }
+                val words = tokens(alias)
                 if (words.isEmpty()) continue
                 index.getOrPut(words.first()) { ArrayList() }.add(Alias(team, words))
             }
         }
-        index.mapValues { (_, list) -> list.sortedByDescending { it.tokens.size } }
+        TeamDirectory(
+            byFirst = index.mapValues { (_, list) -> list.sortedByDescending { it.tokens.size } },
+            leaguesByFullName = leaguesByName,
+            aliasesByLeagueTeam = byLeagueTeam,
+            aliasesByFullName = byFull,
+        )
+    }
+
+    private val BY_FIRST: Map<String, List<Alias>> get() = DIRECTORY.byFirst
+
+    /**
+     * Veto-only cross-league identity gate (Teamarr `identity.py`).
+     *
+     * Resolves unambiguous multi-word club names in [text] against every known league.
+     * Returns `false` ONLY when a real full club name is found in [text] that belongs to
+     * another sport/league and CANNOT play in [leagueKey] (e.g., "Tampa Bay Lightning"
+     * in an MLB match, or "Detroit Red Wings" against "Detroit Tigers"). Unknown or
+     * ambiguous names always defer (`true`), so this never drops valid unfamiliar clubs.
+     */
+    fun couldPlayInLeague(text: String, leagueKey: String?): Boolean {
+        if (leagueKey.isNullOrBlank()) return true
+        val toks = tokens(text)
+        if (toks.size < 2) return true
+        val expectedSport = SportsEngine.league(leagueKey)?.sportKey
+        val spans = spans(toks, league = null)
+        for (span in spans) {
+            // Only veto on multi-word unambiguous full names (e.g. "tampa bay lightning", "florida panthers"),
+            // never bare one-word nicknames ("panthers", "rangers", "tigers") which span leagues.
+            if (span.end - span.start < 2) continue
+            val surface = toks.subList(span.start, span.end).joinToString(" ")
+            val knownLeagues = DIRECTORY.leaguesByFullName[surface] ?: continue
+            if (leagueKey in knownLeagues) continue
+            // Allow if the club plays in another competition of the SAME sport (e.g. EPL club in FA Cup/UCL).
+            if (expectedSport != null && knownLeagues.any { SportsEngine.league(it)?.sportKey == expectedSport }) {
+                continue
+            }
+            return false
+        }
+        return true
+    }
+
+    /** Known short/alias token lists for a club name (used for event-channel and `<desc>` matching). */
+    fun aliasTokenSets(teamName: String, leagueKey: String? = null): List<List<String>> {
+        val fullKey = tokens(teamName).joinToString(" ")
+        if (fullKey.isEmpty()) return emptyList()
+        if (leagueKey != null) {
+            DIRECTORY.aliasesByLeagueTeam["$leagueKey|$fullKey"]?.let { return it }
+        }
+        return DIRECTORY.aliasesByFullName[fullKey].orEmpty()
     }
 
     /**

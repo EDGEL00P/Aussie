@@ -1,9 +1,8 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <!-- Default theme: keep in sync with ThemePreset.Summer, which AuTheme resolves it from. -->
-    <color name="night">#0B0B0D</color>
-    <color name="panel">#1C1C1E</color>
-    <color name="gold">#F5F5F7</color>
-    <color name="teal">#E5E5EA</color>
-    <color name="cream">#F5F5F7</color>
+    <!-- Pre-Compose palette values: keep in sync with DesignPalette in ui/Theme.kt
+         (OLED minimal: black/white, no backdrop art). -->
+    <color name="night">#000000</color>
+    <color name="accent">#F5F5F7</color>
+    <color name="secondary">#8A8A8A</color>
 </resources>

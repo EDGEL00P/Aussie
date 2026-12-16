@@ -114,8 +114,8 @@ viewer grants read access to the file instead.
 
 ## Never
 
-- **Never log a key, a token, a full URL, or a request header.** The app has 11 `Log.` calls; none
-  names a key, URL or token. Keep it that way.
+- **Never log a key, a token, a full URL, or a request header.** None of the `Log.` calls names a
+  key, URL or token. Keep it that way.
 - **Never put a real key in a test.** Fake values only, and make them look fake:
   `WebServersTest` uses `SECRET_TMDB_VALUE_12345` to prove the setup page never renders it.
 - **Never put a key in a screenshot.** Before you capture: hide Options and the setup page, the About

@@ -9,11 +9,11 @@ All tests are plain JVM unit tests:
 
 | Path | Files | What lives there |
 |---|---|---|
-| `app/src/test/java/com/aussie/tv/data/` | 44 | parsers, pipelines, accounts, guide, sports, playback, the two web servers |
-| `app/src/test/java/com/aussie/tv/ui/` | 4 | theme schedule, glass maths, channel logo store, score bug |
+| `app/src/test/java/com/aussie/tv/data/` | 54 | parsers, pipelines, accounts, guide, sports, playback, tracker sync, the two web servers |
+| `app/src/test/java/com/aussie/tv/ui/` | 4 | glass maths, channel logo store, score bug, home scores |
 
-That is 48 files and 329 `@Test` methods. A plain run reports 329 tests, 13 of them skipped:
-the 12 in `LivePipelineTest` and the one in `TubeLiveProbe`.
+That is 60 files carrying 415 `@Test` methods; parameterized cases bring a plain run to
+424 tests, 13 of them skipped: the 12 in `LivePipelineTest` and the one in `TubeLiveProbe`.
 
 There is no `androidTest` source set and no Robolectric. The test classpath holds only JUnit 4
 (`junit:junit:4.13.2`) and a real `org.json` (`org.json:json:20240303`), because the `android.jar`
@@ -28,25 +28,26 @@ scheduling — not a screen.
 | Guide fill and health | `EpgFillTest`, `EpgHealthTest`, `EpgMatch` paths inside them |
 | Debrid and stream sources | `SourceParseTest`, `PackPickerTest`, `TorBoxCacheTest`, `ResolvedLinksTest`, `PlaybackMetaTest` |
 | Playback buffers and MKV repair | `PlayerMedia3Test` — the byte caps, the start reserves, and the two-SeekHead MKV patch |
-| Network and retries | `NetTest` (retry, 429 `Retry-After`, mirror fallback, cancellation), `RetryTest`, `PipelinesTest` (single-flight lanes, backoff, refresh scheduling) |
+| Network and retries | `NetTest` (retry, 429 `Retry-After`, mirror fallback, cancellation), `RetryTest`, `PipelinesTest` (single-flight lanes, rerun gates, backoff, refresh scheduling), `RerunGateTest` |
 | Accounts and tokens | `AccountCheckTest`, `TraktSessionTest`, `SimklTest`, `TubePoTokenTest`, `KeyRemapRuleTest` |
+| Tracker sync | `TrackerSyncTest` (pagination guards, merge keys, cooldown-by-injected-clock), `TrackerSyncKeyTest` (key parity with `MediaKeys.forTitle`) |
 | Search and ranking | `SearchTextTest`, `JsonExtTest`, `IntegrationsTest` |
+| Collections wall | `CollectionsRowTest` — row caps at the mosaic size, Trakt movie/show key uniqueness, toggle-off |
 | Sports | `SportsEngineTest` (28 tests), `ScorebugTest` |
 | YouTube | `TubeSubsTest`, `TubeInnerTubeSubsTest`, `YouTubeRouteTest`, `TubePoTokenTest` |
 | Weather | `WeatherIpTest`, `WeatherKindTest` |
 | Web servers | `WebServersTest` — starts `RemoteServer` and `SetupServer` and calls them over real localhost HTTP: HTML and CSS, auth keys, lockout, Stalker form, secret redaction |
-| Launcher features | `LauncherFeaturesTest`, `StabilityAndPollerTest`, `CoreBuildFixesTest`, `ErrorTextTest`, `ChannelLogoStoreTest` |
-| Theme | `ThemeScheduleTest` — the Queensland holiday calendar, the four seasons, manual keys, and that every pack has a distinct palette and an icon |
+| Launcher features | `LauncherFeaturesTest`, `RegressionGuardsTest`, `CoreBuildFixesTest`, `ErrorTextTest`, `ChannelLogoStoreTest` |
 
 `WebServersTest` is the only test that touches a socket by design, and it uses `127.0.0.1`
 through NanoHTTPD. Everything else is pure Kotlin.
 
 ## How to run them
 
-Use the bundled JDK 21; the ambient Java is 11 and fails.
+Gradle runs on whatever `JAVA_HOME` points at (see AGENTS.md); nothing else is picked up
+automatically.
 
 ```powershell
-$env:JAVA_HOME = "C:\dev\ShieldTV\CartelTV\.android-sdk\jdk-21.0.9+10"
 .\gradlew.bat :app:testDebugUnitTest
 ```
 
@@ -64,8 +65,7 @@ Two Windows faults can stop a run that is otherwise sound:
 A single class or method:
 
 ```powershell
-.\gradlew.bat :app:testDebugUnitTest --tests "*ThemeScheduleTest*"
-.\gradlew.bat :app:testDebugUnitTest --tests "*ThemeScheduleTest.queenslandLongWeekendMondays"
+.\gradlew.bat :app:testDebugUnitTest --tests "*WebServersTest*"
 ```
 
 Gradle writes the report to `app/build/reports/tests/testDebugUnitTest/index.html`.
@@ -126,8 +126,8 @@ manual probe, not part of the live set.
 - **Playback itself.** `PlayerMedia3Test` proves the buffer budget, the load-control reserves and
   the MKV patch on the JVM. Rendering, HLS, audio passthrough and the external-player handoff still
   need the box.
-- **The phone pages.** `WebServersTest` proves the routes and the HTML, but the layout and the
-  theme picker need a real phone on the same Wi-Fi, scanned from the QR code.
+- **The phone pages.** `WebServersTest` proves the routes and the HTML, but how the layout reads
+  on a real phone screen needs a real phone on the same Wi-Fi, scanned from the QR code.
 - **The screensaver.** `AussieDreamService` runs in the system dream surface, which a unit test
   cannot start.
 

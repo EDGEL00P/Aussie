@@ -61,20 +61,20 @@ object WeatherRepository {
         val hourTemp = hourly.optJSONArray("temperature_2m")
         val hourCode = hourly.optJSONArray("weather_code")
         val hourPop = hourly.optJSONArray("precipitation_probability")
-        val nowHour = current.optString("time").take(13)
+        val nowHour = current.str("time").take(13)
         val hours = ArrayList<HourForecast>(12)
         if (hourTime != null && hourTemp != null) {
             // Start at the hour that holds the observation, so the strip never
             // opens on a past hour. Empty current time keeps index 0.
             val start = (0 until hourTime.length()).firstOrNull {
-                hourTime.optString(it).take(13) >= nowHour
+                hourTime.str(it).take(13) >= nowHour
             } ?: 0
             for (i in start until minOf(start + 12, hourTime.length())) {
                 hours.add(
                     HourForecast(
                         label = hourLabel(hourTime.str(i), i == start, prefs.clock24),
                         time = hourTime.str(i),
-                        temp = hourTemp.optDouble(i, 0.0).takeUnless { it.isNaN() }?.roundToInt() ?: 0,
+                        temp = hourTemp.optDouble(i, 0.0).takeIf { it.isFinite() }?.roundToInt() ?: 0,
                         code = hourCode?.optInt(i) ?: 0,
                         precip = hourPop?.optInt(i) ?: 0,
                     )
@@ -89,11 +89,11 @@ object WeatherRepository {
                     DayForecast(
                         label = dayLabel(i, dayTime?.str(i).orEmpty()),
                         code = codes.optInt(i),
-                        max = max?.optDouble(i, 0.0)?.takeUnless { it.isNaN() }?.roundToInt() ?: 0,
-                        min = min?.optDouble(i, 0.0)?.takeUnless { it.isNaN() }?.roundToInt() ?: 0,
-                        snow = snowSum?.optDouble(i, 0.0)?.takeUnless { it.isNaN() } ?: 0.0,
-                        precip = (rainSum?.optDouble(i, 0.0)?.takeUnless { it.isNaN() } ?: 0.0) +
-                            (showerSum?.optDouble(i, 0.0)?.takeUnless { it.isNaN() } ?: 0.0),
+                        max = max?.optDouble(i, 0.0)?.takeIf { it.isFinite() }?.roundToInt() ?: 0,
+                        min = min?.optDouble(i, 0.0)?.takeIf { it.isFinite() }?.roundToInt() ?: 0,
+                        snow = snowSum?.optDouble(i, 0.0)?.takeIf { it.isFinite() } ?: 0.0,
+                        precip = (rainSum?.optDouble(i, 0.0)?.takeIf { it.isFinite() } ?: 0.0) +
+                            (showerSum?.optDouble(i, 0.0)?.takeIf { it.isFinite() } ?: 0.0),
                     )
                 )
             }
@@ -112,11 +112,11 @@ object WeatherRepository {
         Forecast(
             place = label,
             region = region,
-            temp = current.optDouble("temperature_2m", 0.0).takeUnless { it.isNaN() }?.roundToInt() ?: 0,
-            feels = current.optDouble("apparent_temperature", 0.0).takeUnless { it.isNaN() }?.roundToInt() ?: 0,
+            temp = current.optDouble("temperature_2m", 0.0).takeIf { it.isFinite() }?.roundToInt() ?: 0,
+            feels = current.optDouble("apparent_temperature", 0.0).takeIf { it.isFinite() }?.roundToInt() ?: 0,
             code = current.optInt("weather_code"),
-            wind = current.optDouble("wind_speed_10m", 0.0).takeUnless { it.isNaN() }?.roundToInt() ?: 0,
-            humidity = current.optDouble("relative_humidity_2m", 0.0).takeUnless { it.isNaN() }?.roundToInt() ?: 0,
+            wind = current.optDouble("wind_speed_10m", 0.0).takeIf { it.isFinite() }?.roundToInt() ?: 0,
+            humidity = current.optDouble("relative_humidity_2m", 0.0).takeIf { it.isFinite() }?.roundToInt() ?: 0,
             sunrise = sunrise?.str(0)?.substringAfter('T', "--:--") ?: "--:--",
             sunset = sunset?.str(0)?.substringAfter('T', "--:--") ?: "--:--",
             days = days,
@@ -184,18 +184,20 @@ object WeatherRepository {
     )
 
     suspend fun locateByIp(): Place? = coroutineScope {
-        val answers = IP_LOCATORS.map { url ->
+        // Query primary locators concurrently with a tight timeout; only hit last-resort ipapi.co if both fail.
+        val primary = IP_LOCATORS.dropLast(1)
+        val answers = primary.map { url ->
             async {
-                try {
-                    parseIpPlace(Net.get(url, timeoutMs = 12_000))
-                } catch (cancel: kotlinx.coroutines.CancellationException) {
-                    throw cancel
-                } catch (_: Exception) {
-                    null
+                kotlinx.coroutines.withTimeoutOrNull(4_500L) {
+                    attempt { parseIpPlace(Net.get(url, timeoutMs = 4_000)) }.getOrNull()
                 }
             }
         }.awaitAll().filterNotNull()
-        consensus(answers)
+        consensus(answers)?.let { return@coroutineScope it }
+        val fallback = IP_LOCATORS.lastOrNull() ?: return@coroutineScope null
+        kotlinx.coroutines.withTimeoutOrNull(4_500L) {
+            attempt { parseIpPlace(Net.get(fallback, timeoutMs = 4_000)) }.getOrNull()
+        }
     }
 
     /**
@@ -239,6 +241,7 @@ object WeatherRepository {
         val timezone = when (val zone = root.opt("timezone")) {
             is JSONObject -> zone.str("id")
             is String -> zone
+            null -> root.optJSONArray("timeZones")?.str(0).orEmpty()
             else -> root.optJSONArray("timeZones")?.str(0).orEmpty()
         }
         // A city name is what free-to-air TV picks its playlist from. A host

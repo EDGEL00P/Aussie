@@ -46,12 +46,15 @@ object AniSkip {
                         for (i in 0 until array.length()) {
                             val entry = array.optJSONObject(i) ?: continue
                             val interval = entry.optJSONObject("interval") ?: continue
-                            val start = (interval.optDouble("startTime") * 1000.0).toLong()
-                            val end = (interval.optDouble("endTime") * 1000.0).toLong()
+                            val startSec = interval.optDouble("startTime")
+                            val endSec = interval.optDouble("endTime")
+                            if (!startSec.isFinite() || !endSec.isFinite() || startSec < 0.0) continue
+                            val start = (startSec * 1000.0).toLong()
+                            val end = (endSec * 1000.0).toLong()
                             if (end <= start) continue
                             out.add(
                                 SkipSegment(
-                                    type = entry.optString("skipType", "op"),
+                                    type = entry.str("skipType").ifBlank { "op" },
                                     startMs = start,
                                     endMs = end,
                                     source = "aniskip",
@@ -92,9 +95,9 @@ object AniSkip {
                 val id = entry.optInt("mal_id")
                 if (id <= 0) continue
                 val candidates = listOf(
-                    entry.optString("title"),
-                    entry.optString("title_english"),
-                    entry.optString("title_japanese"),
+                    entry.str("title"),
+                    entry.str("title_english"),
+                    entry.str("title_japanese"),
                 )
                 // Shared banded matcher: exact/prefix/word-start beat substring,
                 // and a small typo still counts through local edit distance.

@@ -16,6 +16,7 @@ data class TraktDeviceCode(
 data class TraktTokens(
     val access: String,
     val refresh: String,
+    val expiresIn: Long = 604_800L,
 )
 
 object TraktAuth {
@@ -39,12 +40,17 @@ object TraktAuth {
                 body.toByteArray(),
             )
             val o = JSONObject(text)
+            val deviceCode = o.str("device_code")
+            val userCode = o.str("user_code")
+            if (deviceCode.isBlank() || userCode.isBlank()) {
+                throw java.io.IOException("Trakt returned an empty device code.")
+            }
             TraktDeviceCode(
-                deviceCode = o.str("device_code"),
-                userCode = o.str("user_code"),
+                deviceCode = deviceCode,
+                userCode = userCode,
                 verificationUrl = o.str("verification_url").ifBlank { "https://auth.trakt.tv/activate" },
-                expiresIn = o.optInt("expires_in", 600),
-                interval = o.optInt("interval", 5).coerceAtLeast(1),
+                expiresIn = o.optInt("expires_in", 600).coerceIn(60, 3600),
+                interval = o.optInt("interval", 5).coerceIn(1, 30),
             )
         }
 
@@ -52,9 +58,8 @@ object TraktAuth {
      * Step 2: poll until authorized. Returns null while the user hasn't acted
      * yet; callers should wait [TraktDeviceCode.interval] seconds between calls.
      */
-    suspend fun pollTokens(clientId: String, clientSecret: String, deviceCode: String): TraktTokens? =
+    suspend fun pollTokens(clientId: String, deviceCode: String): TraktTokens? =
         withContext(Dispatchers.IO) {
-            // Trakt no longer wants the client secret on the device flow.
             val body = JSONObject()
                 .put("code", deviceCode)
                 .put("client_id", clientId)
@@ -68,21 +73,16 @@ object TraktAuth {
             } catch (cancel: CancellationException) {
                 throw cancel
             } catch (e: HttpStatusException) {
+                // 429 or slow_down asks for a slower poll: surface so the caller increases its interval.
+                if (e.code == 429 || e.detail.contains("slow_down", true)) throw e
                 // Trakt answers HTTP 400 (empty body) while pending.
                 // 404/409/410/418 are terminal errors (invalid, already used, expired, denied).
-                if (e.code == 400 ||
-                    e.detail.contains("authorization_pending", true) ||
-                    e.detail.contains("slow_down", true)
-                ) {
+                if (e.code == 400 || e.detail.contains("authorization_pending", true)) {
                     return@withContext null
                 }
-                // 429 asks for a slower poll: it goes up with its Retry-After.
                 throw e
             } catch (e: Exception) {
-                val message = e.message.orEmpty()
-                if (message.contains("authorization_pending", true) ||
-                    message.contains("slow_down", true)
-                ) {
+                if (e.message.orEmpty().contains("authorization_pending", true)) {
                     return@withContext null
                 }
                 throw e
@@ -90,12 +90,8 @@ object TraktAuth {
             val o = JSONObject(text)
             val access = o.str("access_token")
             if (access.isBlank()) null
-            else TraktTokens(access, o.str("refresh_token"))
+            else TraktTokens(access, o.str("refresh_token"), o.optLong("expires_in", 604_800L))
         }
-
-    /** Older single-token helper kept for callers that only need the access token. */
-    suspend fun pollToken(clientId: String, clientSecret: String, deviceCode: String): String? =
-        pollTokens(clientId, clientSecret, deviceCode)?.access
 
     /** Exchange a refresh token for a fresh access/refresh pair. */
     suspend fun refresh(prefs: Prefs): TraktTokens? = withContext(Dispatchers.IO) {
@@ -124,6 +120,6 @@ object TraktAuth {
         val o = JSONObject(text)
         val access = o.str("access_token")
         if (access.isBlank()) null
-        else TraktTokens(access, o.str("refresh_token").ifBlank { refresh })
+        else TraktTokens(access, o.str("refresh_token").ifBlank { refresh }, o.optLong("expires_in", 604_800L))
     }
 }

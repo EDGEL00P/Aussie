@@ -32,25 +32,39 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.platform.LocalContext
+
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.res.stringResource
+import com.aussie.tv.R
 import com.aussie.tv.data.ConfigImport
 import com.aussie.tv.data.ConfigWatch
-import com.aussie.tv.data.Net
 import com.aussie.tv.data.DiscoveredService
+import com.aussie.tv.data.Net
 import com.aussie.tv.data.QrCode
 import com.aussie.tv.data.ServiceDiscovery
 import com.aussie.tv.data.SettingsStore
 import com.aussie.tv.data.SetupServer
+import com.aussie.tv.data.attempt
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import java.io.ByteArrayOutputStream
 
 @Composable
 fun SetupScreen(
@@ -61,14 +75,17 @@ fun SetupScreen(
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
     var ip by remember { mutableStateOf("127.0.0.1") }
-    val url = "http://$ip:8765/"
+    val url = if (ip == "127.0.0.1") "" else "http://$ip:8765/"
     var running by remember { mutableStateOf(false) }
     var server by remember { mutableStateOf<SetupServer?>(null) }
     var status by remember { mutableStateOf("Setup server is off.") }
     var discovered by remember { mutableStateOf<List<DiscoveredService>>(emptyList()) }
     var discovering by remember { mutableStateOf(false) }
     var urlImport by remember { mutableStateOf(false) }
-    var qr by remember { mutableStateOf<androidx.compose.ui.graphics.ImageBitmap?>(null) }
+    var starting by remember { mutableStateOf(false) }
+    var serverJob by remember { mutableStateOf<Job?>(null) }
+    val serverMutex = remember { Mutex() }
+    var qr by remember { mutableStateOf<ImageBitmap?>(null) }
     val startFocus = remember { FocusRequester() }
 
     LaunchedEffect(Unit) {
@@ -83,12 +100,28 @@ fun SetupScreen(
         scope.launch {
             val text = withContext(Dispatchers.IO) {
                 runCatching {
-                    context.contentResolver.openInputStream(uri)?.bufferedReader()?.use { it.readText() }.orEmpty()
+                    context.contentResolver.openInputStream(uri)?.use { input ->
+                        val maxBytes = 512 * 1024
+                        val buf = ByteArray(8192)
+                        val out = ByteArrayOutputStream()
+                        var total = 0
+                        while (true) {
+                            val n = input.read(buf)
+                            if (n <= 0) break
+                            total += n
+                            if (total > maxBytes) return@runCatching ""
+                            out.write(buf, 0, n)
+                        }
+                        out.toString("UTF-8")
+                    }.orEmpty()
                 }.getOrDefault("")
             }
             if (text.isNotBlank()) {
-                runCatching { ConfigImport.fromJson(text, store.current) }
-                    .onSuccess { prefs -> store.update { prefs }; status = "Settings imported successfully." }
+                runCatching { ConfigImport.extractSettingsObject(text) }
+                    .onSuccess { parsed ->
+                        store.update { current -> ConfigImport.applyJson(parsed, current) }
+                        status = "Settings imported successfully."
+                    }
                     .onFailure { status = "The selected file does not contain valid AUSSIE settings. Please choose another file." }
             } else {
                 status = "The selected file could not be read."
@@ -104,42 +137,74 @@ fun SetupScreen(
         runCatching { startFocus.requestFocus() }
     }
 
+    // Stopping runs outside the composable scope: a scope cancelled by leaving the
+    // screen would drop the stop and leave port 8765 bound.
+    fun releaseServer(s: SetupServer?) {
+        if (s == null) return
+        CoroutineScope(SupervisorJob() + Dispatchers.IO).launch {
+            serverMutex.withLock { runCatching { s.stop() } }
+        }
+    }
+
     DisposableEffect(Unit) {
         onDispose {
+            serverJob?.cancel()
+            serverJob = null
             val s = server
             server = null
             running = false
-            if (s != null) {
-                kotlinx.coroutines.CoroutineScope(Dispatchers.IO).launch { runCatching { s.stop() } }
-            }
+            starting = false
+            releaseServer(s)
         }
     }
 
     fun start() {
-        if (running) return
-        scope.launch {
-            val currentIp = withContext(Dispatchers.IO) { SetupServer.wifiIp() }
-            ip = currentIp
-            val currentUrl = "http://$currentIp:8765/"
-            val s = SetupServer({ store.current }, { next -> store.update { next } }, 8765)
-            val ok = withContext(Dispatchers.IO) { runCatching { s.start(10_000) }.isSuccess }
-            if (ok) {
-                server = s
-                running = true
-                status = "Ready at $currentUrl - PIN ${s.pin}"
-            } else {
-                withContext(Dispatchers.IO) { runCatching { s.stop() } }
-                status = "Couldn't start the setup server (port 8765 busy). Try again shortly."
+        if (running || starting) return
+        starting = true
+        serverJob = scope.launch {
+            var created: SetupServer? = null
+            try {
+                serverMutex.withLock {
+                    val currentIp = withContext(Dispatchers.IO) { SetupServer.wifiIp() }
+                    ip = currentIp
+                    if (currentIp == "127.0.0.1") {
+                        status = "The TV has no Wi-Fi address. Connect it to Wi-Fi first."
+                        return@withLock
+                    }
+                    val currentUrl = "http://$currentIp:8765/"
+                    val s = SetupServer({ store.current }, { transform -> store.update(transform) }, 8765)
+                    created = s
+                    val ok = withContext(Dispatchers.IO) { runCatching { s.start(10_000) }.isSuccess }
+                    if (ok) {
+                        server = s
+                        running = true
+                        created = null
+                        status = "Ready at $currentUrl - PIN ${s.pin}"
+                    } else {
+                        withContext(NonCancellable + Dispatchers.IO) { runCatching { s.stop() } }
+                        created = null
+                        status = "Couldn't start the setup server (port 8765 busy). Try again shortly."
+                    }
+                }
+            } catch (cancel: CancellationException) {
+                created?.let { s ->
+                    withContext(NonCancellable + Dispatchers.IO) { runCatching { s.stop() } }
+                }
+                throw cancel
+            } finally {
+                starting = false
             }
         }
     }
 
     fun stop() {
+        serverJob?.cancel()
+        serverJob = null
         val s = server
         server = null
         running = false
         status = "The setup server is off."
-        if (s != null) scope.launch(Dispatchers.IO) { runCatching { s.stop() } }
+        releaseServer(s)
     }
 
     Column(
@@ -147,7 +212,7 @@ fun SetupScreen(
     ) {
         Row(Modifier.fillMaxWidth().heightIn(min = TabBarHeight), verticalAlignment = Alignment.CenterVertically) {
             Column(Modifier.weight(1f)) {
-                Txt("QUICK SETUP", slab(10.sp, MaterialTheme.colorScheme.primary, 2.2.sp), maxLines = 1)
+                Txt(stringResource(R.string.setup_quick), labelCaps(10.sp, MaterialTheme.colorScheme.primary, 2.2.sp), maxLines = 1)
                 Spacer(Modifier.height(2.dp))
                 Txt("Set up AUSSIE from your phone", cond(14.sp, MaterialTheme.colorScheme.onSurfaceVariant, 1.sp), maxLines = 1)
             }
@@ -163,23 +228,25 @@ fun SetupScreen(
                 Modifier
                     .width(340.dp)
                     .fillMaxHeight()
-                    .background(MaterialTheme.colorScheme.surfaceContainer.copy(alpha = 0.72f), RoundedCornerShape(Radii.xl))
+                    .clip(RoundedCornerShape(Radii.xl))
+                    .background(MaterialTheme.colorScheme.surfaceContainer.copy(alpha = 0.72f))
                     .border(1.dp, MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(Radii.xl))
-                    .padding(20.dp)
-                    .verticalScroll(rememberScrollState()),
+                    .verticalScroll(rememberScrollState())
+                    .padding(20.dp),
             ) {
-                if (qr != null) {
+                val qrImage = qr
+                if (qrImage != null) {
                     Box(
-                        Modifier.size(120.dp).background(Color.White, RoundedCornerShape(Radii.lg)).padding(6.dp),
+                        Modifier.size(120.dp).background(PlayerPaper, RoundedCornerShape(Radii.lg)).padding(6.dp),
                         contentAlignment = Alignment.Center,
                     ) {
-                        Image(qr!!, contentDescription = "setup qr", Modifier.fillMaxSize())
+                        Image(qrImage, contentDescription = "setup qr", Modifier.fillMaxSize())
                     }
                     Spacer(Modifier.height(10.dp))
                 }
-                Txt("SCAN THE CODE OR VISIT", slab(10.sp, MaterialTheme.colorScheme.primary, 2.4.sp), maxLines = 1)
+                Txt(stringResource(R.string.setup_scan_or_visit), labelCaps(10.sp, MaterialTheme.colorScheme.primary, 2.4.sp), maxLines = 1)
                 Spacer(Modifier.height(4.dp))
-                Txt(url, cond(18.sp, MaterialTheme.colorScheme.onSurface, 1.sp), maxLines = 1)
+                Txt(url.ifBlank { "Connect the TV to Wi-Fi first." }, cond(18.sp, MaterialTheme.colorScheme.onSurface, 1.sp), maxLines = 1)
                 Spacer(Modifier.height(6.dp))
                 Txt(status, body(17.sp, if (running) MaterialTheme.colorScheme.success else MaterialTheme.colorScheme.onSurfaceVariant), maxLines = 3)
             }
@@ -188,14 +255,19 @@ fun SetupScreen(
                 Modifier
                     .weight(1f)
                     .fillMaxHeight()
-                    .background(MaterialTheme.colorScheme.surfaceContainer.copy(alpha = 0.55f), RoundedCornerShape(Radii.xl))
+                    .clip(RoundedCornerShape(Radii.xl))
+                    .background(MaterialTheme.colorScheme.surfaceContainer.copy(alpha = 0.55f))
                     .border(1.dp, MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(Radii.xl))
-                    .padding(20.dp)
-                    .verticalScroll(rememberScrollState()),
+                    .verticalScroll(rememberScrollState())
+                    .padding(20.dp),
             ) {
                 Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                     PrimaryButton(
-                        if (running) "Stop server" else "Start server",
+                        when {
+                            running -> "Stop server"
+                            starting -> "Starting…"
+                            else -> "Start server"
+                        },
                         { if (running) stop() else start() },
                         modifier = Modifier.focusRequester(startFocus),
                         glyph = if (running) Glyph.Close else Glyph.Play,
@@ -213,7 +285,7 @@ fun SetupScreen(
                 )
 
                 Spacer(Modifier.height(14.dp))
-                Txt("FIND SERVICES", slab(11.sp, MaterialTheme.colorScheme.primary, 2.6.sp), maxLines = 1)
+                Txt(stringResource(R.string.setup_find_services), labelCaps(11.sp, MaterialTheme.colorScheme.primary, 2.6.sp), maxLines = 1)
                 Spacer(Modifier.height(6.dp))
                 Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                     PrimaryButton(if (discovering) "Scanning..." else "Scan network", {
@@ -221,7 +293,7 @@ fun SetupScreen(
                         discovering = true
                         scope.launch {
                             try {
-                                discovered = com.aussie.tv.data.attempt {
+                                discovered = attempt {
                                     ServiceDiscovery.discover()
                                 }.getOrDefault(emptyList())
                                 status = if (discovered.isEmpty()) "No services were found on this network."
@@ -242,7 +314,7 @@ fun SetupScreen(
                             }, glyph = Glyph.Check)
                             Spacer(Modifier.height(4.dp))
                         } else {
-                            Txt("${svc.name} - ${svc.url}", slab(10.sp, MaterialTheme.colorScheme.secondary, 1.sp), maxLines = 1)
+                            Txt("${svc.name} - ${svc.url}", labelCaps(10.sp, MaterialTheme.colorScheme.secondary, 1.sp), maxLines = 1)
                         }
                     }
                 } else {
@@ -253,14 +325,13 @@ fun SetupScreen(
                 SectionLabel("IMPORT")
                 Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                     PrimaryButton("From URL", { urlImport = true }, glyph = Glyph.Download)
-                    GhostButton("From file", {
-                        // TV images often ship without a document picker.
-                        val opened = runCatching {
-                            filePicker.launch(arrayOf("application/json", "text/plain", "*/*"))
-                        }.isSuccess
-                        if (!opened) status = "This device cannot browse files. Please import settings from a URL instead."
-                    }, glyph = Glyph.Folder)
                 }
+                Txt(
+                    "This device cannot browse files. Please import settings from a URL instead.",
+                    body(17.sp, MaterialTheme.colorScheme.onSurfaceVariant),
+                    modifier = Modifier.padding(top = 4.dp),
+                    maxLines = 2,
+                )
                 Spacer(Modifier.height(6.dp))
                 Txt(
                     "The URL must return JSON using the same keys as the phone setup form. A file named " +
@@ -289,8 +360,12 @@ fun SetupScreen(
             urlImport = false
             if (value.isBlank()) return@TextInputDialog
             scope.launch {
-                com.aussie.tv.data.attempt { ConfigImport.fromUrl(value.trim(), store.current) }
-                    .onSuccess { prefs -> store.update { prefs }; status = "Settings imported successfully." }
+                attempt { Net.get(value.trim(), timeoutMs = 20_000) }
+                    .mapCatching { text ->
+                        val parsed = ConfigImport.extractSettingsObject(text)
+                        store.update { current -> ConfigImport.applyJson(parsed, current) }
+                    }
+                    .onSuccess { status = "Settings imported successfully." }
                     .onFailure { status = "No AUSSIE settings were found at that address. Please check the URL and try again." }
             }
         }

@@ -154,9 +154,12 @@ object Ratings {
     }
 
     private fun read(file: File) {
+        val len = file.length()
+        require(len >= 4L) { "truncated ratings file" }
         DataInputStream(file.inputStream().buffered()).use { inp ->
             val n = inp.readInt()
             require(n in 1..MAX_ENTRIES) { "invalid ratings count $n" }
+            require(len == 4L + n.toLong() * 9L) { "ratings length mismatch" }
             val a = IntArray(n); val b = ByteArray(n); val c = IntArray(n)
             for (i in 0 until n) { a[i] = inp.readInt(); b[i] = inp.readByte(); c[i] = inp.readInt() }
             table = Table(a, b, c)
@@ -177,7 +180,7 @@ object Ratings {
             if (c == '.') seenDot = true
             else if (c in '0'..'9') { if (seenDot) { frac = c - '0'; break } else whole = whole * 10 + (c - '0') }
         }
-        return whole * 10 + frac
+        return (whole * 10 + frac).coerceIn(0, 100)
     }
 
     private class IntArrayList {
@@ -213,6 +216,7 @@ object Collections {
         "United States", "United Kingdom", "Canada", "Australia", "New Zealand", "Ireland", "USA", "UK",
     )
 
+    @Volatile
     private var appContext: Context? = null
     private val warmScope = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.SupervisorJob() + Dispatchers.IO)
 
@@ -246,7 +250,7 @@ object Collections {
 
     /** One page of a collection, ranked. Page 1 and 2 make the row's first 100. */
     suspend fun page(shelf: Shelf, page: Int): List<TmdbCard> =
-        pool(shelf).drop((page - 1) * PAGE).take(PAGE)
+        pool(shelf).drop((page - 1).coerceAtLeast(0) * PAGE).take(PAGE)
 
     /** The whole ranked collection (cached for the session when non-empty). */
     suspend fun pool(shelf: Shelf): List<TmdbCard> {
@@ -323,7 +327,8 @@ object Collections {
             val r = s.raw
             TmdbCard(
                 // Titles without a TMDB id get a stable negative one from their IMDb number.
-                id = if (r.tmdb > 0) r.tmdb else -(r.imdb.removePrefix("tt").toLongOrNull() ?: r.imdb.hashCode().toLong()),
+                id = if (r.tmdb > 0) r.tmdb else -(r.imdb.removePrefix("tt").toLongOrNull()?.takeIf { it > 0L }
+                    ?: kotlin.math.abs(r.imdb.hashCode().toLong()).coerceAtLeast(1L)),
                 type = r.type,
                 title = r.title,
                 poster = r.poster ?: "$POSTER/${r.imdb}/img",
@@ -425,14 +430,17 @@ object Collections {
         if (countriesLoaded) return
         countryLock.withLock {
             if (countriesLoaded) return@withLock
+            val file = countryFile() ?: return@withLock
             val ok = runCatching {
-                countryFile()?.takeIf { it.exists() }?.forEachLine { line ->
-                    val tab = line.indexOf('\t')
-                    if (tab > 0) {
-                        val value = line.substring(tab + 1).trim()
-                        // Ignore blank/"null" entries written by older builds so titles can recover.
-                        if (value.isNotEmpty() && !value.equals("null", ignoreCase = true)) {
-                            countries[line.substring(0, tab)] = value
+                if (file.exists()) {
+                    file.forEachLine { line ->
+                        val tab = line.indexOf('\t')
+                        if (tab > 0) {
+                            val value = line.substring(tab + 1).trim()
+                            // Ignore blank/"null" entries written by older builds so titles can recover.
+                            if (value.isNotEmpty() && !value.equals("null", ignoreCase = true)) {
+                                countries[line.substring(0, tab)] = value
+                            }
                         }
                     }
                 }
@@ -489,6 +497,25 @@ object Collections {
     private fun firstMonday(month: Int): (Int) -> LocalDate =
         { year -> LocalDate.of(year, month, 1).with(TemporalAdjusters.firstInMonth(DayOfWeek.MONDAY)) }
 
+    /** Easter Sunday, anonymous Gregorian algorithm. Correct for 1583 onward. */
+    private fun easterSunday(year: Int): LocalDate {
+        val a = year % 19
+        val b = year / 100
+        val c = year % 100
+        val d = b / 4
+        val e = b % 4
+        val f = (b + 8) / 25
+        val g = (b - f) / 3
+        val h = (19 * a + b - d - g + 15) % 30
+        val i = c / 4
+        val k = c % 4
+        val l = (32 + 2 * e + 2 * i - h - k) % 7
+        val m = (a + 11 * h + 22 * l) / 451
+        val month = (h + l - 7 * m + 114) / 31
+        val day = ((h + l - 7 * m + 114) % 31) + 1
+        return LocalDate.of(year, month, day)
+    }
+
     /**
      * The major Queensland public holidays (qld.gov.au), plus Halloween. Boxing Day rides
      * with Christmas and Good Friday with Easter, so each holiday gets one row.
@@ -505,7 +532,7 @@ object Collections {
             tv = listOf(search("australia", "aussie", "outback", "sydney", "melbourne", "queensland")),
         ),
         Holiday(
-            "easter", "Easter", { year -> com.aussie.tv.ui.Presets.easterSunday(year) },
+            "easter", "Easter", { year -> easterSunday(year) },
             movie = listOf(search("easter", "bunny", "resurrection", "the passion", "jesus", "risen", "the ten commandments", "hop")),
             tv = listOf(search("jesus", "bible", "easter")),
         ),
@@ -537,9 +564,8 @@ object Collections {
         ),
     )
 
-    /** Days until a holiday's next date (0 on the day). */
-    private fun daysUntil(h: Holiday): Int {
-        val today = LocalDate.now()
+    /** Days until a holiday's next date (0 on the day). [today] is injectable for tests. */
+    private fun daysUntil(h: Holiday, today: LocalDate): Int {
         val next = h.date(today.year).let { if (it.isBefore(today)) h.date(today.year + 1) else it }
         return ChronoUnit.DAYS.between(today, next).toInt()
     }
@@ -548,21 +574,25 @@ object Collections {
     const val TOP = "Top Picks"
     const val HOLIDAY = "Holidays"
     const val NETWORKS = "Channels & Networks"
-    const val FRANCHISES = "Collections"
+    const val FRANCHISES = "Franchises"
     const val GENRES = "Genres"
     const val DECADES = "Decades"
 
-    fun shelves(type: String): List<Shelf> {
+    /** Shelves grouped into named sections, in display order. */
+    fun sections(type: String, today: LocalDate = LocalDate.now()): List<ShelfSection> =
+        shelves(type, today).groupBy { it.section }.map { (title, rows) -> ShelfSection(title, rows) }
+
+    fun shelves(type: String, today: LocalDate = LocalDate.now()): List<Shelf> {
         val tv = type == "tv"
         fun s(key: String, title: String, section: String, vararg src: Any): Shelf = Shelf(
             key = "$type:$key", title = title, type = type, path = "", section = section,
             src = src.flatMap { if (it is List<*>) it.filterIsInstance<Src>() else listOf(it as Src) },
         )
-        val holidays = HOLIDAYS.sortedBy { daysUntil(it) }
+        val holidays = HOLIDAYS.sortedBy { daysUntil(it, today) }
             .filter { if (tv) it.tv.isNotEmpty() else it.movie.isNotEmpty() }
             .map { h -> s("h:${h.key}", "${h.title} ${if (tv) "Shows" else "Movies"}", HOLIDAY, if (tv) h.tv else h.movie) }
         // The holiday coming up (within six weeks) also gets a full row near the top.
-        val seasonal = HOLIDAYS.sortedBy { daysUntil(it) }.firstOrNull { daysUntil(it) <= 42 && (if (tv) it.tv else it.movie).isNotEmpty() }
+        val seasonal = HOLIDAYS.sortedBy { daysUntil(it, today) }.firstOrNull { daysUntil(it, today) <= 42 && (if (tv) it.tv else it.movie).isNotEmpty() }
             ?.let { h -> s("season:${h.key}", "${h.title} ${if (tv) "Shows" else "Movies"}", TOP, if (tv) h.tv else h.movie) }
 
         return if (tv) listOfNotNull(

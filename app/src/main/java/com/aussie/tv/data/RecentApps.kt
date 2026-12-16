@@ -29,7 +29,7 @@ object RecentAppsRepository {
 
     fun hasUsageAccess(context: Context): Boolean {
         val ops = context.getSystemService(Context.APP_OPS_SERVICE) as? AppOpsManager ?: return false
-        val mode = ops.unsafeCheckOpNoThrow(
+        val mode = ops.checkOpNoThrow(
             AppOpsManager.OPSTR_GET_USAGE_STATS,
             Process.myUid(),
             context.packageName,

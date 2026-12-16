@@ -50,11 +50,11 @@ object Retry {
     fun delayFor(error: Throwable, attempt: Int, maxAttempts: Int = MAX_ATTEMPTS): Long? {
         if (attempt >= maxAttempts || !retryable(error)) return null
         val asked = (error as? HttpStatusException)?.retryAfterMs
-        if (asked != null) return if (asked <= MAX_WAIT_MS) asked else null
+        if (asked != null) return if (asked in 0L..MAX_WAIT_MS) asked else null
         return BASE_MS shl (attempt - 1).coerceIn(0, 4)
     }
 
     /** Retry-After in delta-seconds. The HTTP-date form is rare on APIs and ignored. */
     fun retryAfterMs(header: String?): Long? =
-        header?.trim()?.toLongOrNull()?.takeIf { it >= 0 }?.times(1000)
+        header?.trim()?.toLongOrNull()?.takeIf { it in 0L..(Long.MAX_VALUE / 1000L) }?.times(1000L)
 }

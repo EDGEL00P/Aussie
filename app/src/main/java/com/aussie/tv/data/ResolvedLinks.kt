@@ -4,8 +4,6 @@ import android.content.Context
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
-import java.net.HttpURLConnection
-import java.net.URL
 
 /** A direct link that was kept, with the headers it needs. */
 data class KeptLink(val url: String, val headers: Map<String, String>)
@@ -33,8 +31,7 @@ class ResolvedLinks(context: Context, private val db: CatalogDb? = CatalogDb.get
             LinkState.EXPIRED -> false
         }
         if (!usable) {
-            prefs.edit().remove(slot(key)).apply()
-            db?.deleteResolvedLink(key)
+            forget(key)
             return@withContext null
         }
         KeptLink(entry.url, entry.headers)
@@ -53,13 +50,17 @@ class ResolvedLinks(context: Context, private val db: CatalogDb? = CatalogDb.get
             .put("savedAt", now)
             .put("headers", headerJson)
         prefs.edit().putString(slot(key), json.toString()).apply()
-        db?.putResolvedLink(key, url, headerJson.toString(), now + MAX_AGE_MS)
+        runCatching { db?.putResolvedLink(key, url, headerJson.toString(), now + MAX_AGE_MS) }
     }
 
     /** Drop the link for [key], e.g. after the CDN refused it. */
     fun forget(key: String) {
-        prefs.edit().remove(slot(key)).apply()
-        db?.deleteResolvedLink(key)
+        val editor = prefs.edit().remove(slot(key))
+        legacySlot(key)?.let { editor.remove(it) }
+        editor.apply()
+        db?.let { database ->
+            ioExecutor.execute { runCatching { database.deleteResolvedLink(key) } }
+        }
     }
 
     private fun readDb(key: String): Entry? = runCatching {
@@ -71,8 +72,18 @@ class ResolvedLinks(context: Context, private val db: CatalogDb? = CatalogDb.get
         Entry(row.url, headers, row.updatedAt)
     }.getOrNull()
 
-    private fun read(key: String): Entry? = runCatching {
-        val raw = prefs.getString(slot(key), null) ?: return null
+    private fun read(key: String): Entry? {
+        val current = readSlot(slot(key), key)
+        if (current != null) return current
+        val old = legacySlot(key) ?: return null
+        val migrated = readSlot(old, key) ?: return null
+        // Migrate orphaned pre-SHA256 slot so it is reachable and prunable under the new name.
+        prefs.edit().remove(old).putString(slot(key), pack(key, migrated)).apply()
+        return migrated
+    }
+
+    private fun readSlot(name: String, key: String): Entry? = runCatching {
+        val raw = prefs.getString(name, null) ?: return null
         val json = JSONObject(raw)
         if (json.optString("key") != key) return null
         val url = json.optString("url")
@@ -82,6 +93,17 @@ class ResolvedLinks(context: Context, private val db: CatalogDb? = CatalogDb.get
         }.orEmpty()
         Entry(url, headers, json.optLong("savedAt"))
     }.getOrNull()
+
+    private fun pack(key: String, entry: Entry): String {
+        val headerJson = JSONObject()
+        entry.headers.forEach { (name, value) -> headerJson.put(name, value) }
+        return JSONObject()
+            .put("key", key)
+            .put("url", entry.url)
+            .put("savedAt", entry.savedAt)
+            .put("headers", headerJson)
+            .toString()
+    }
 
     /** Oldest first, so the store never grows without a bound. */
     private fun prune() {
@@ -102,9 +124,17 @@ class ResolvedLinks(context: Context, private val db: CatalogDb? = CatalogDb.get
         editor.apply()
     }
 
-    /** A slot name that is short and stable for any key. */
-    internal fun slot(key: String): String =
+    /** A slot name that is short and stable for any key, with no collisions. */
+    internal fun slot(key: String): String {
+        val digest = java.security.MessageDigest.getInstance("SHA-256")
+            .digest(key.toByteArray(Charsets.UTF_8))
+        return digest.take(12).joinToString("") { "%02x".format(it.toInt() and 0xff) }
+    }
+
+    /** Pre-SHA256 slot name kept only to migrate orphaned prefs entries after upgrade. */
+    private fun legacySlot(key: String): String? = runCatching {
         key.hashCode().toUInt().toString(16) + "_" + key.length
+    }.getOrNull()
 
     private data class Entry(
         val url: String,
@@ -115,6 +145,7 @@ class ResolvedLinks(context: Context, private val db: CatalogDb? = CatalogDb.get
     internal enum class LinkState { FRESH, CHECK, EXPIRED }
 
     internal companion object {
+        private val ioExecutor = java.util.concurrent.Executors.newSingleThreadExecutor()
         const val FRESH_MS = 15L * 60L * 1000L
         // TorBox download links expire after three hours, so a kept link is never
         // trusted past 2 h 50 whatever the provider: re-resolving is one cheap call.
@@ -134,19 +165,15 @@ class ResolvedLinks(context: Context, private val db: CatalogDb? = CatalogDb.get
 /** One-byte check for a direct link. A 401, 403 or 410 is not an answer. */
 internal object LinkProbe {
 
-    private const val TIMEOUT_MS = 1_500L
+    private const val TIMEOUT_MS = 1_500
 
-    fun answers(url: String, headers: Map<String, String> = emptyMap()): Boolean {
-        return try {
-            val builder = okhttp3.Request.Builder()
-                .url(url)
-                .header("Range", "bytes=0-0")
-            headers.forEach { (k, v) -> builder.header(k, v) }
-            Http.client(TIMEOUT_MS).newCall(builder.build()).execute().use { response ->
-                response.code == 200 || response.code == 206
-            }
-        } catch (_: Exception) {
-            false
-        }
+    fun answers(url: String, headers: Map<String, String> = emptyMap()): Boolean = try {
+        // Through the one shared client. A 401, 403 or 410 is not an answer, and
+        // Net.open throws on it; only 200 and 206 reach the close below. The probe
+        // keeps its own Range last so a caller header cannot ask for the whole file.
+        Net.open(url, headers + ("Range" to "bytes=0-0"), TIMEOUT_MS).close()
+        true
+    } catch (_: Exception) {
+        false
     }
 }

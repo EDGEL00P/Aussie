@@ -1,8 +1,9 @@
 # Audit IDs
 
-Code comments carry short codes such as `(H16)` or `(V1)`. Each one points at a numbered finding in
-`docs/FULL_AUDIT.md`. This page explains the codes, and says in one line what the finding was and
-what changed to fix it.
+Code comments carry short codes such as `(H16)` or `(V1)`. Each one points at a numbered finding
+from the full audit of 12 December 2026, which read every Kotlin file and found 176 items. The
+audit file itself is retired (git history keeps it); this page says, in one line, what each
+surviving code meant and what changed to fix it.
 
 The audit read every Kotlin file, the manifest and the resources, and ran the tests and lint, on
 **12 December 2026**. It found **176** items. The letters are severity:
@@ -18,7 +19,7 @@ The audit read every Kotlin file, the manifest and the resources, and ran the te
 The audit also marks two kinds of finding: **(ext)** means the trigger depends on a third-party
 response that was not seen live, and **(device)** means the fault is reasoned but not watched.
 
-Twenty of the 176 codes appear in the source today. The tables below cover all of them.
+The tables below cover every code still cited in the source, including the Medium codes.
 
 ## High
 
@@ -37,6 +38,29 @@ Twenty of the 176 codes appear in the source today. The tables below cover all o
 | `H55` | A sport picked under Leagues hid every live game under Scores with no way to clear it; the analysis panel could describe a different game; Key Moments printed the score away-home; the shot chart stretched and could crash on a narrow canvas | The filter chips always appear so the filter can be cleared, the desk describes the game in the hero, Key Moments reads home first, and the chart stops at its minimum box |
 | `H57` | Radar pressed while loading opened later by itself; the place search trapped the remote, popped the keyboard on every focus, raced itself and swallowed cancellation | Radar opens only on a current tap, Down leaves the field, a finished request can never land over a newer one, and focus coming back from a button does not reopen the keyboard |
 | `H59` | The sport-logo loader kept up to 160 decoded bitmaps for the life of the process | The cache is bounded by kilobytes, not by count |
+
+## Medium
+
+| ID | What was found | What changed |
+|---|---|---|
+| `M14` | A web-page link or a literal `"null"` link could rank as the best "direct" stream and be tried first | Only magnets, info hashes and genuine media URLs count as direct streams |
+| `M15` | Each failed play could leave up to ten uncached downloads in the viewer's Real-Debrid account | Only torrents this app added are removed, and a failed attempt's downloads are cleaned up |
+| `M24` | A group tagged `[VIP]`, `[3D]` or `VIP \|` was classed as foreign and dropped | Explicit non-English tags only, so English words like HBO, BBC and War stay kept |
+| `M25` | The pager cache ignored the TMDB token and was never evicted | Most-recently-used eviction, and the cache respects the token |
+| `M27` | Every rebuffer sent a pause and then a start scrobble to Trakt and Simkl | Only genuine user pause and resume scrobble |
+| `M30` | "Background" refresh only ran while the launcher was on screen; leaving it cancelled the loads | The work continues; only the timer that starts them waits for the launcher |
+| `M35` | Every visit to a Settings section re-ran 4–9 live account checks with no cache | Leaving a category does not re-spam every external API on the next visit |
+| `M40` | One TMDB error pinned "Collections unavailable" above working rows until restart | A failure is only shown while it is the latest word; rows that load afterwards clear it |
+| `M41` | Movie Resume ignored the Resume setting and the end-of-film margin | Resume never lands inside the last 10 s of the film |
+| `M42` | The "Acting" filter also listed directing and producing credits | Only a cast entry counts as acting |
+| `M43` | "+N MORE" was always one too high, and non-match live events rendered as two empty rows | The header counts only the games not on screen; a non-match is one titled line, not two empty ones |
+| `M44` | A league page could reuse the previous league's fixtures, and the on-screen Back did not return focus | The league is part of the card-cache key, and Back returns the ring to the hub |
+| `M45` | The form fallback was missing, "updated just now" never aged, and lineup colours followed list order | The head-to-head runs like the analyst text, the page keeps a clock so "just now" grows up, and colour follows the club |
+| `M47` | The hourly strip kept the old 12/24-hour format until the next forecast | Each hour is relabelled from its own time, so a new dial applies at once |
+| `M48` | Sport-art asset scans ran during composition, and a failed crest left an empty box | The scan runs off the composition, and a failed crest draws the club name |
+| `M49` | The file dialog showed the previous item's files for a moment | The previous release's files can never show under this title |
+| `M53` | YouTube paging could follow a filter chip's continuation token | Filter-chip tokens are never followed on the last page |
+| `M56` | HLS playlists got a different user agent from the client that minted them | One matcher covers both query-encoded and HLS path-encoded URLs, so the agent matches |
 
 ## Low
 
@@ -59,18 +83,17 @@ All four of these became code changes, so the check is a confirmation, not a que
 
 ## How to use a code
 
-- **Read the finding first.** The full text, with file and line, is in `docs/FULL_AUDIT.md`. The
-  audit line numbers have drifted since 12 December; the code is the truth.
+- **The code is the truth.** The audit's line numbers have drifted since 12 December; the citation
+  sits on the line that makes the fault impossible, and that line is the record.
 - **Cite where the fix lives.** A comment such as `// ... (H16)` should sit on the line that makes
   the fault impossible, so a reader can find the finding.
 - **Do not cite a code you have not read.** A code without its finding is noise.
 - **When a fix is replaced.** If new code removes the old guard, keep the finding in mind before you
   drop the comment: the audit is the only record of why the guard exists.
-- **A new code is not yours to invent.** The numbering is fixed by the audit file. A new finding
-  needs a new entry there, or a plain comment that explains itself.
+- **A new code is not yours to invent.** The numbering is fixed by the audit. A new finding gets a
+  plain comment that explains itself.
 
 ## Read next
 
-- [FULL_AUDIT.md](FULL_AUDIT.md) for the full text of each finding
 - [testing.md](testing.md) for the tests that guard them
 - [AGENTS.md](../AGENTS.md) for the build rules that changed

@@ -1,9 +1,9 @@
 package com.aussie.tv.ui
 
 /**
- * One theme's colour roles, as ARGB ints. Every [ThemePreset] carries a palette
- * hand-matched to its poster art, keeping night and panel tones dark enough that
- * cream text and the accent focus ring stay readable on the TV.
+ * The AUSSIE colour roles, as ARGB ints. The palette is hand-matched to the
+ * backdrop photograph, keeping night and panel tones dark enough that cream
+ * text and the accent focus ring stay readable on the TV.
  */
 data class ImagePalette(
     val night: Int,

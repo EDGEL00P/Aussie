@@ -4,7 +4,7 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Test
 
-/** Release names and media keys resolve to the identity that progress and scrobbles rely on. */
+/** Release names in torrent and file names resolve to the episode progress relies on. */
 class PlaybackMetaTest {
 
     @Test
@@ -16,19 +16,5 @@ class PlaybackMetaTest {
         assertNull(PlaybackMeta.episodeOf("Show.Name.1920x1080.mp4"))
         assertNull(PlaybackMeta.episodeOf("Movie.2024.1080p"))
         assertNull(PlaybackMeta.episodeOf("No markers here"))
-    }
-
-    @Test
-    fun mediaKeysResolveToTheRightIdentity() {
-        fun ref(key: String?, type: String? = null) =
-            PlayRequest(title = "T", subtitle = "S", url = "http://example.com/v", mediaKey = key, mediaType = type)
-                .toPlaybackRequest().ref
-        // "tmdb:<type>:<id>" and a bare "tmdb:<id>" are different keys (M18).
-        assertEquals(MediaRef.Tmdb("tv", 456), ref("tmdb:tv:456"))
-        assertEquals(MediaRef.Tmdb("movie", 123), ref("tmdb:123"))
-        assertEquals(MediaRef.Imdb("tt1375666", "movie"), ref("imdb:movie:tt1375666"))
-        assertEquals(MediaRef.Imdb("tt1375666", "movie"), ref("imdb:tt1375666"))
-        assertEquals(MediaRef.Imdb("tt1375666", "show"), ref("imdb:tt1375666:S1E2", "show"))
-        assertEquals(MediaRef.YouTube("abc123"), ref("yt:abc123"))
     }
 }

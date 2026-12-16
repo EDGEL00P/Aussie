@@ -49,7 +49,8 @@ object SearchText {
         """(?i)(?:s|season\s*)\d{1,2}\s*e(?:pisode\s*)?\d{1,3}|\b\d{1,2}x\d{1,3}\b""",
     )
 
-    private val NON_ALNUM = Regex("""[^a-z0-9]+""")
+    private val COMBINING_MARKS = Regex("""\p{M}+""")
+    private val NON_ALNUM = Regex("""[^\p{L}\p{N}]+""")
     private val IMDb = Regex("""tt\d+""")
     // Require a real alphabetic 2+ char TLD and no whitespace so "E.T.", "S.W.A.T.", and "3.10 to Yuma" are never URLs.
     private val DOMAIN = Regex(
@@ -57,7 +58,8 @@ object SearchText {
         RegexOption.IGNORE_CASE,
     )
 
-    private val STEM_EXCEPTIONS = setOf("movies", "series", "species", "cookies", "zombies", "rookies", "indies", "oldies")
+    private val STEM_KEEP = setOf("series", "species")
+    private val STEM_EXCEPTIONS = setOf("cookies", "zombies", "rookies", "indies", "oldies")
 
     /**
      * Conservative terminology groups. A query in one form also matches the
@@ -71,9 +73,12 @@ object SearchText {
         setOf("stream", "torrent", "watch", "find"),
     )
 
-    /** Canonical comparison form: case-folded, punctuation-flattened, lightly stemmed. */
+    /** Canonical comparison form: Unicode/accent-folded, case-folded, punctuation-flattened, lightly stemmed. */
     fun normalize(value: String, releaseNoise: Boolean = false): String {
-        var s = value.lowercase(Locale.US).replace('&', ' ')
+        var s = java.text.Normalizer.normalize(value, java.text.Normalizer.Form.NFD)
+            .replace(COMBINING_MARKS, "")
+            .lowercase(Locale.US)
+            .replace('&', ' ')
         s = s.replace(BRACKETS, " ")
         if (releaseNoise) {
             s = s.replace(RELEASE_NOISE, " ").replace(EPISODE, " ")
@@ -85,8 +90,8 @@ object SearchText {
         .split(' ')
         .joinToString(" ") { word ->
             when {
+                word in STEM_KEEP -> word
                 word == "movies" -> "movie"
-                word == "series" -> "series"
                 word in STEM_EXCEPTIONS -> word.dropLast(1)
                 word.length > 5 && word.endsWith("ies") -> word.dropLast(3) + "y"
                 word.length > 4 && word.endsWith("sses") -> word.dropLast(2)
@@ -155,11 +160,16 @@ object SearchText {
     }
 
     private fun matchOne(q: String, c: String): Match {
+        val cWords = c.split(' ')
+        val qWords = q.split(' ')
+        val qCompact = q.replace(" ", "")
+        val cCompact = c.replace(" ", "")
         val band = when {
-            c == q -> BAND_EXACT
-            c.startsWith(q) -> BAND_PREFIX
-            c.split(' ').any { it.startsWith(q) } -> BAND_WORD_START
-            c.contains(q) -> BAND_SUBSTRING
+            c == q || (qCompact.length >= 4 && cCompact == qCompact) -> BAND_EXACT
+            c.startsWith(q) || (qCompact.length >= 4 && cCompact.startsWith(qCompact)) -> BAND_PREFIX
+            cWords.any { it.startsWith(q) } ||
+                (qWords.size >= 2 && qWords.all { qw -> cWords.any { cw -> cw.startsWith(qw) } }) -> BAND_WORD_START
+            c.contains(q) || (qCompact.length >= 4 && cCompact.contains(qCompact)) -> BAND_SUBSTRING
             // Subsequence on very short queries matches nearly everything.
             q.length >= 3 && isSubsequence(q, c) -> BAND_SUBSEQUENCE
             q.length >= 2 -> {
@@ -300,5 +310,55 @@ object SearchText {
         if (tokens.any { it in setOf("library", "debrid", "cached") }) out += Intent.LIBRARY
         if (isUrl(raw) || domain(raw) != null) out += Intent.WEB
         return out
+    }
+
+    private val PROVIDER_PREFIX = Regex(
+        """^(?:(?:\[[^\]]*\]|\([^)]*\))\s*|(?i:(?:4K\s*DV|4K\s*HDR|4KDV|4K|UHD|FHD|HD|SD|1080P|720P|2160P|H\.?265|HEVC|DOLBY\s+VISION|VIP|RAW|MULTI|EN|ENG|US|USA|UK|GB|AU|AUS|CA|NZ|IE|FR|DE|ES|IT|PT|AR|NL|PL|RU|TR)\s*[:|\-]\s*))""",
+    )
+    private val TRAILING_DV = Regex("""(?i)\s+dolby\s+vision\s*$""")
+    private val TITLE_YEAR = Regex("""(?:\((\d{4})\)|\[(\d{4})\]|\s+-\s+(19\d{2}|20\d{2})\s*$)""")
+
+    /** Strips IPTV quality/region prefixes ("4KDV:", "EN -", "FHD |") while keeping real colons ("CSI: Miami"). */
+    fun cleanDisplayTitle(raw: String): String {
+        var s = raw.trim()
+        repeat(3) {
+            val next = PROVIDER_PREFIX.replaceFirst(s, "").trim()
+            if (next == s || next.isBlank()) return@repeat
+            s = next
+        }
+        return TRAILING_DV.replace(s, "").trim().ifBlank { raw.trim() }
+    }
+
+    /** Grouping key for collapsing duplicate IPTV quality variants of the same movie or show. */
+    fun titleGroupKey(raw: String): String {
+        val clean = cleanDisplayTitle(raw)
+        val year = TITLE_YEAR.find(clean)?.let {
+            it.groupValues[1].ifBlank { it.groupValues[2].ifBlank { it.groupValues[3] } }
+        }.orEmpty()
+        val bare = normalize(TITLE_YEAR.replace(clean, " "), releaseNoise = true)
+        return "$bare|$year"
+    }
+
+    private val QUALITY_DV_RE = Regex("""\b(DV|DOVI|4KDV)\b|DOLBY\s*VISION""")
+    private val QUALITY_HDR_RE = Regex("""\bHDR10\+?\b|\bHDR\b""")
+    private val QUALITY_HD_RE = Regex("""\bHD\b|720P""")
+    private val QUALITY_SD_RE = Regex("""\bSD\b|480P|576P""")
+
+    /** Quality tag + sort rank for IPTV copies: 4K DV > 4K HDR > 4K > HDR > FHD > HD > SD. */
+    fun titleQuality(raw: String): Pair<Int, String?> {
+        val upper = raw.uppercase(Locale.US)
+        val has4k = "4K" in upper || "UHD" in upper || "2160P" in upper
+        val hasDv = QUALITY_DV_RE.containsMatchIn(upper)
+        val hasHdr = QUALITY_HDR_RE.containsMatchIn(upper)
+        return when {
+            has4k && hasDv -> 7 to "4K DV"
+            has4k && hasHdr -> 6 to "4K HDR"
+            has4k -> 5 to "4K"
+            hasHdr -> 4 to "HDR"
+            "FHD" in upper || "1080P" in upper || "FULL HD" in upper -> 3 to "FHD"
+            QUALITY_HD_RE.containsMatchIn(upper) -> 2 to "HD"
+            QUALITY_SD_RE.containsMatchIn(upper) -> 1 to "SD"
+            else -> 0 to null
+        }
     }
 }

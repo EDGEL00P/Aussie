@@ -44,7 +44,7 @@ import com.aussie.tv.R
 import com.aussie.tv.data.MediaSessionBridge
 import com.aussie.tv.data.NowPlaying
 import com.aussie.tv.data.PlayRequest
-import com.aussie.tv.data.durationLabel
+import com.aussie.tv.data.timecodeLabel
 import kotlinx.coroutines.delay
 
 /**
@@ -63,20 +63,24 @@ fun NowPlayingPill(
         label = "np-pill-fill",
     )
     val ink = if (focused) MaterialTheme.colorScheme.background else MaterialTheme.colorScheme.onSurface
-    val spinTransition = rememberInfiniteTransition(label = "vinyl-spin")
-    val angle by spinTransition.animateFloat(
-        initialValue = 0f,
-        targetValue = 360f,
-        animationSpec = infiniteRepeatable(tween(4200, easing = LinearEasing), RepeatMode.Restart),
-        label = "vinyl-angle",
-    )
+    val angle = if (nowPlaying.isPlaying) {
+        val spinTransition = rememberInfiniteTransition(label = "vinyl-spin")
+        spinTransition.animateFloat(
+            initialValue = 0f,
+            targetValue = 360f,
+            animationSpec = infiniteRepeatable(tween(4200, easing = LinearEasing), RepeatMode.Restart),
+            label = "vinyl-angle",
+        ).value
+    } else {
+        0f
+    }
     Focusable(
         modifier = Modifier.height(28.dp).widthIn(max = 172.dp),
-        shape = RoundedCornerShape(percent = 50),
+        shape = RoundedCornerShape(Radii.pill),
         baseBorder = MaterialTheme.colorScheme.primary.copy(alpha = 0.45f),
         focusBorder = Color.Transparent,
         background = fill,
-        scaleTo = 1.05f,
+        scaleTo = FocusScale.card,
         onFocus = { focused = it },
         onClick = onClick,
     ) {
@@ -88,7 +92,7 @@ fun NowPlayingPill(
             Canvas(
                 Modifier
                     .size(14.dp)
-                    .graphicsLayer { rotationZ = if (nowPlaying.isPlaying) angle else 0f },
+                    .graphicsLayer { rotationZ = angle },
             ) {
                 drawCircle(ink.copy(alpha = 0.25f))
                 drawCircle(ink, style = Stroke(width = 1.6.dp.toPx()))
@@ -114,7 +118,9 @@ fun MiniPlayerDialog(
     lastPlayed: PlayRequest?,
     onOpenFullScreen: (PlayRequest) -> Unit,
     onDismiss: () -> Unit,
+    seekStepSec: Int = 10,
 ) {
+    KeepScreenOn()
     // Poll live position while open so the seek bar glides smoothly.
     LaunchedEffect(nowPlaying != null) {
         while (nowPlaying != null) {
@@ -126,7 +132,7 @@ fun MiniPlayerDialog(
     DialogFrame(onDismiss = onDismiss, width = 620.dp) {
         Txt(
             stringResource(R.string.mini_player_title).uppercase(),
-            slab(11.sp, MaterialTheme.colorScheme.primary, 2.4.sp),
+            labelCaps(11.sp, MaterialTheme.colorScheme.primary, 2.4.sp),
             maxLines = 1,
         )
         Spacer(Modifier.height(14.dp))
@@ -169,7 +175,7 @@ fun MiniPlayerDialog(
                         .fillMaxWidth()
                         .height(5.dp)
                         .clip(CircleShape)
-                        .background(Color.White.copy(alpha = 0.16f)),
+                        .background(MaterialTheme.colorScheme.outline),
                 ) {
                     Box(
                         Modifier
@@ -181,16 +187,16 @@ fun MiniPlayerDialog(
                 }
                 Spacer(Modifier.height(6.dp))
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                    Txt(durationLabel(nowPlaying.positionMs), digits(12.sp, MaterialTheme.colorScheme.onSurfaceVariant), maxLines = 1)
-                    Txt(durationLabel(nowPlaying.durationMs), digits(12.sp, MaterialTheme.colorScheme.muted), maxLines = 1)
+                    Txt(timecodeLabel(nowPlaying.positionMs / 1000L), digits(12.sp, MaterialTheme.colorScheme.onSurfaceVariant), maxLines = 1)
+                    Txt(timecodeLabel(nowPlaying.durationMs / 1000L), digits(12.sp, MaterialTheme.colorScheme.muted), maxLines = 1)
                 }
             }
 
             Spacer(Modifier.height(18.dp))
-            Row(
+            androidx.compose.foundation.layout.FlowRow(
                 Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
-                verticalAlignment = Alignment.CenterVertically,
+                verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
                 PrimaryButton(
                     text = if (nowPlaying.isPlaying) stringResource(R.string.action_pause) else stringResource(R.string.action_play),
@@ -198,8 +204,9 @@ fun MiniPlayerDialog(
                     onClick = { MediaSessionBridge.togglePlayPause() },
                 )
                 if (!nowPlaying.isLive) {
-                    GhostButton("-10s", { MediaSessionBridge.seekBy(-10_000L) }, glyph = Glyph.Back)
-                    GhostButton("+10s", { MediaSessionBridge.seekBy(10_000L) }, glyph = Glyph.Arrow)
+                    val step = seekStepSec.coerceAtLeast(5)
+                    GhostButton("-${step}s", { MediaSessionBridge.seekBy(-step * 1000L) }, glyph = Glyph.Back)
+                    GhostButton("+${step}s", { MediaSessionBridge.seekBy(step * 1000L) }, glyph = Glyph.Arrow)
                 }
                 GhostButton(
                     text = stringResource(R.string.mini_player_fullscreen),

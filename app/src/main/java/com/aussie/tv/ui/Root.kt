@@ -44,6 +44,7 @@ import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
+import androidx.core.net.toUri
 import com.aussie.tv.DebugSeed
 import com.aussie.tv.data.AppSignals
 import com.aussie.tv.data.AppState
@@ -54,7 +55,6 @@ import com.aussie.tv.data.TraktSession
 import com.aussie.tv.data.PlaybackStore
 import com.aussie.tv.data.SearchAction
 import com.aussie.tv.data.SettingsStore
-import com.aussie.tv.data.SofaBackdrop
 import com.aussie.tv.data.clockLabel
 import com.aussie.tv.data.toPlayRequest
 import androidx.compose.ui.Alignment
@@ -108,17 +108,6 @@ fun AppRoot(store: SettingsStore) {
     LaunchedEffect(Unit) {
         withContext(Dispatchers.IO) { ConfigWatch.importIfPresent(context.applicationContext, store) }
     }
-    var today by remember { mutableStateOf(java.time.LocalDate.now()) }
-    val preset = remember(prefs.theme, today) { Presets.resolve(prefs.theme, today) }
-    val palette = preset.palette
-    // Sofadrop's rotating movie backdrop stands in for the theme photograph when on.
-    val sofaBackdrop by SofaBackdrop.current.collectAsState()
-    LaunchedEffect(prefs.sofaBackdrop) {
-        if (prefs.sofaBackdrop) SofaBackdrop.start(context) else SofaBackdrop.stop()
-    }
-    // The blurred wallpaper every glass surface samples. Decoded and blurred on
-    // the IO dispatcher, then provided once for the whole tree.
-    val glassBackdrop = rememberGlassBackdrop(sofaBackdrop)
     // A debug launch names the pane of the merged tab, so a check does not
     // depend on the D-pad path to the switch. Release reads a null stub.
     var tabName by rememberSaveable {
@@ -131,7 +120,7 @@ fun AppRoot(store: SettingsStore) {
     var screensaverOpen by remember { mutableStateOf(false) }
     val nowPlaying by com.aussie.tv.data.MediaSessionBridge.nowPlaying.collectAsState()
     var finderSeed by remember { mutableStateOf<String?>(null) }
-    var librarySeed by remember { mutableStateOf<String?>(null) }
+
     var tmdbSeed by remember { mutableStateOf<String?>(null) }
     /** An On Demand collection to open, picked from Home's categories dropdown. */
     var shelfSeed by remember { mutableStateOf<String?>(null) }
@@ -214,13 +203,10 @@ fun AppRoot(store: SettingsStore) {
         state.refreshApps()
     }
 
+    val lifecycleOwner = androidx.lifecycle.compose.LocalLifecycleOwner.current
+
     LaunchedEffect(Unit) {
         state.loadApps()
-        while (true) {
-            delay(60_000)
-            val nowDate = java.time.LocalDate.now()
-            if (nowDate != today) today = nowDate
-        }
     }
 
     // Leaving the multiview wall gives the ring back to the tabs.
@@ -228,11 +214,14 @@ fun AppRoot(store: SettingsStore) {
         if (!state.multiviewOpen && launched && state.player == null) navFocusTick++
     }
 
-    // Reminders: checked every 15 s while AUSSIE is in front.
-    LaunchedEffect(Unit) {
-        while (true) {
-            state.checkReminders()
-            delay(15_000)
+    // Reminders: checked every 15 s ONLY while AUSSIE is in front so backgrounded
+    // alarms stay armed for ReminderReceiver system notifications.
+    LaunchedEffect(lifecycleOwner) {
+        lifecycleOwner.repeatOnLifecycle(androidx.lifecycle.Lifecycle.State.STARTED) {
+            while (true) {
+                com.aussie.tv.data.attempt { state.checkReminders() }
+                delay(15_000)
+            }
         }
     }
 
@@ -304,7 +293,7 @@ fun AppRoot(store: SettingsStore) {
     // A real-logo index for panels that publish a country flag instead of a
     // station mark. The wall paints first; the index is scoped to the markets
     // in the playlist and streamed, so it never competes with the channel load.
-    LaunchedEffect(state.iptv?.channels?.size) {
+    LaunchedEffect(state.iptv) {
         val channels = state.iptv?.channels ?: return@LaunchedEffect
         if (channels.isEmpty()) return@LaunchedEffect
         delay(8_000)
@@ -324,10 +313,25 @@ fun AppRoot(store: SettingsStore) {
         }
         state.loadWeather(store.current, force = true)
     }
+    // The skip-first flag: the initial prefs emission re-runs loadGuide via the
+    // iptv effect, so only later edits to the EPG urls force a reload here.
+    var guidePrefsSeen by remember { mutableStateOf(false) }
+    var appliedEpgUrls by remember { mutableStateOf(prefs.epgUrls) }
+    LaunchedEffect(prefs.epgUrls, state.iptv) {
+        val iptv = state.iptv
+        if (!guidePrefsSeen) {
+            guidePrefsSeen = true
+            appliedEpgUrls = prefs.epgUrls
+            return@LaunchedEffect
+        }
+        if (appliedEpgUrls == prefs.epgUrls) return@LaunchedEffect
+        if (iptv == null || iptv.channels.isEmpty()) return@LaunchedEffect
+        appliedEpgUrls = prefs.epgUrls
+        state.loadGuide(store.current, iptv, iptv.channels, force = true)
+    }
     LaunchedEffect(prefs.rdKey, prefs.tbKey, prefs.pmKey) {
         val current = store.current
         state.loadDebrid(current, force = true)
-        if (current.hasDebrid) state.loadFree(current)
     }
 
     // Trakt tokens last 24 h: the session refreshes them and saves the pair here.
@@ -341,26 +345,50 @@ fun AppRoot(store: SettingsStore) {
             save = { tokens -> store.update { it.copy(simklAccessToken = tokens.access, simklRefreshToken = tokens.refresh) } },
             clear = { store.update { it.copy(simklAccessToken = "", simklRefreshToken = "") } },
         )
-        onDispose { }
+        // Real-Debrid device-flow tokens: the repository refreshes the access
+        // token when it nears expiry and the pair is saved here.
+        com.aussie.tv.data.DebridRepository.installRdSave { tokens ->
+            store.update {
+                it.copy(
+                    rdKey = tokens.access,
+                    rdRefreshToken = tokens.refresh,
+                    rdTokenAt = System.currentTimeMillis(),
+                    rdTokenIn = tokens.expiresInSeconds,
+                )
+            }
+        }
+        onDispose {
+            TraktSession.install(save = {}, clear = {})
+            com.aussie.tv.data.Simkl.install(save = {}, clear = {})
+            com.aussie.tv.data.DebridRepository.installRdSave {}
+        }
     }
 
     // Background refresh. While AUSSIE is in front: on every return to it,
     // once a minute, and at once when the network comes back (a Shield boots
     // before its Wi-Fi is up, so the first loads often fail). Each pipeline's
     // Health decides whether a reload is actually due.
-    val lifecycleOwner = androidx.lifecycle.compose.LocalLifecycleOwner.current
     val networkTick by NetworkWatch.tick.collectAsState()
+    var handledNetworkTick by remember { mutableIntStateOf(0) }
     DisposableEffect(Unit) {
         val handle = NetworkWatch.start(context.applicationContext)
         onDispose { handle.stop() }
     }
     LaunchedEffect(lifecycleOwner, networkTick) {
-        if (networkTick > 0) {
-            // Reset backoff BEFORE refreshDue runs so failed pipelines retry immediately.
-            state.networkBack()
-            val current = store.current
-            if (!current.hasPlace) state.loadWeather(current, force = true)
+        if (networkTick <= handledNetworkTick) return@LaunchedEffect
+        // Reset backoff BEFORE refreshDue runs so failed pipelines retry immediately.
+        state.networkBack()
+        lifecycleOwner.repeatOnLifecycle(androidx.lifecycle.Lifecycle.State.STARTED) {
+            if (networkTick > handledNetworkTick) {
+                handledNetworkTick = networkTick
+                state.refreshDue(store.current)
+                val current = store.current
+                if (!current.hasPlace) state.loadWeather(current, force = true)
+            }
+            kotlinx.coroutines.awaitCancellation()
         }
+    }
+    LaunchedEffect(lifecycleOwner) {
         lifecycleOwner.repeatOnLifecycle(androidx.lifecycle.Lifecycle.State.STARTED) {
             while (true) {
                 state.refreshDue(store.current)
@@ -416,14 +444,13 @@ fun AppRoot(store: SettingsStore) {
         onDispose { RootKeyGate.offer = null }
     }
 
-    LiveScorePoller(state, state.player?.takeIf { it.isLive }?.channelId, prefs.scorebug)
-    AuTheme(preset) { androidx.compose.runtime.CompositionLocalProvider(
+    AuTheme { androidx.compose.runtime.CompositionLocalProvider(
         LocalIntegrationPrefs provides prefs,
-        LocalGlassBackdrop provides glassBackdrop,
-        LocalGlassStyle provides GlassStyle.fromKey(prefs.glassStyle),
         LocalClickSounds provides prefs.uiClicks,
+        LocalSpoilerFree provides prefs.spoilerFree,
     ) {
         ProvideLiveBugs(state, prefs.scorebug) {
+        LiveScorePoller(state, state.player?.takeIf { it.isLive }?.channelId, prefs.scorebug)
         Box(
             Modifier
                 .fillMaxSize()
@@ -456,45 +483,7 @@ fun AppRoot(store: SettingsStore) {
                     } else false
                 },
         ) {
-            Backdrop(sofaBackdrop)
-            // YouTube is thumbnail-dense: the wallpaper steps back to near-black so
-            // the videos carry the colour, as YouTube's own TV app does.
-            val tubeDim by androidx.compose.animation.core.animateFloatAsState(
-                targetValue = if (tab == Tab.Broadcast) 1f else 0f,
-                animationSpec = tween(260),
-                label = "tube-dim",
-            )
-            if (tubeDim > 0f) {
-                Box(
-                    Modifier
-                        .fillMaxSize()
-                        .graphicsLayer { alpha = tubeDim }
-                        .background(
-                            Brush.verticalGradient(
-                                listOf(MaterialTheme.colorScheme.background.copy(alpha = 0.70f), MaterialTheme.colorScheme.background.copy(alpha = 0.92f), MaterialTheme.colorScheme.background.copy(alpha = 0.96f)),
-                            )
-                        ),
-                )
-            }
-            // The bar's scrim, edge to edge and from the top of the picture down to
-            // the bottom of the bar. Drawn here, outside the safe frame, so it never
-            // stops short and leaves a hard line over bright artwork. Only the
-            // labels sit inside the frame; the scrim is behind them.
-            Box(
-                Modifier
-                    .fillMaxWidth()
-                    .height(SAFE_TOP + TopNavHeight)
-                    .background(
-                        // Dark over the top of the picture and the labels, gone by the
-                        // bottom of the bar. The taller strip keeps the old look on the
-                        // labels, so the three stops below reach zero at the same height.
-                        Brush.verticalGradient(
-                            0f to MaterialTheme.colorScheme.background.copy(alpha = 0.62f),
-                            0.34f to MaterialTheme.colorScheme.background.copy(alpha = 0.58f),
-                            1f to Color.Transparent,
-                        ),
-                    ),
-            )
+            Backdrop()
             Column(
                 // A lost focus ring is recovered by recoverLostFocus, through RootKeyGate (V1).
                 Modifier
@@ -528,8 +517,15 @@ fun AppRoot(store: SettingsStore) {
                     Crossfade(targetState = tab, animationSpec = tween(260), label = "tab") { current ->
                         when (current) {
                             Tab.Home -> HomeScreen(
-                                state, prefs,
-                                onTab = { tabName = it.name },
+                                state, prefs, playback,
+                                onTab = { target ->
+                                    if (target == Tab.Apps) {
+                                        appsPane = AppsPane.Apps
+                                        weatherFromHome = false
+                                        paneTick++
+                                    }
+                                    tabName = target.name
+                                },
                                 onWeather = {
                                     // Opened from Home, so Back returns there.
                                     weatherFromHome = true
@@ -566,13 +562,11 @@ fun AppRoot(store: SettingsStore) {
                                 onPlay = state::play,
                                 modifier = Modifier.fillMaxSize(),
                                 initialFinderQuery = finderSeed,
-                                initialLibraryKey = librarySeed,
                                 initialTmdbKey = tmdbSeed,
                                 initialShelfKey = shelfSeed,
                                 onBackHome = { tabName = Tab.Home.name },
                                 onSeedConsumed = {
                                     finderSeed = null
-                                    librarySeed = null
                                     tmdbSeed = null
                                     shelfSeed = null
                                 },
@@ -632,10 +626,12 @@ fun AppRoot(store: SettingsStore) {
                         navFocusTick++
                     },
                     onSources = {
-                        // Player features are automatic; no manual source picker.
-                        state.closePlayer()
-                        navFocusTick++
+                        if (!state.openSources()) {
+                            state.closePlayer()
+                            navFocusTick++
+                        }
                     },
+                    hasSources = state.lastSources.size > 1,
                     notice = state.playerNotice,
                     onNoticeShown = { state.clearPlayerNotice() },
                     onStreamFailed = { expired ->
@@ -706,6 +702,12 @@ fun AppRoot(store: SettingsStore) {
                 }
             }
 
+            // Any YouTube resolve, wherever it started: a trailer from Cinema and
+            // a video from the YouTube tab wear the same face.
+            state.tubeResolving?.let { title ->
+                ResolvingOverlay(title) { state.cancelTubeResolve() }
+            }
+
             if (state.multiviewOpen && state.player == null) {
                 MultiviewScreen(state, Modifier.fillMaxSize(), prefs = prefs)
             }
@@ -741,23 +743,53 @@ fun AppRoot(store: SettingsStore) {
             }
 
 
-            if (miniPlayerOpen) {
-                MiniPlayerDialog(
-                    nowPlaying = nowPlaying,
-                    lastPlayed = state.lastPlayed,
-                    onOpenFullScreen = { req -> state.play(req) },
-                    onDismiss = { miniPlayerOpen = false },
+            if (state.sourcesOpen && state.player != null) {
+                SourcesDialog(
+                    prefs = prefs,
+                    title = state.player?.title.orEmpty(),
+                    sources = state.lastSources,
+                    busy = state.debridResolving,
+                    onPlay = { index ->
+                        scope.launch {
+                            state.playSourceAt(prefs, index)
+                            playerFocusTick++
+                        }
+                    },
+                    onDismiss = {
+                        state.closeSources()
+                        playerFocusTick++
+                    },
                 )
+            }
+
+            if (miniPlayerOpen) {
+                androidx.compose.runtime.CompositionLocalProvider(LocalPlayerActive provides (state.player != null)) {
+                    MiniPlayerDialog(
+                        nowPlaying = nowPlaying,
+                        lastPlayed = state.lastPlayed,
+                        onOpenFullScreen = { req -> state.play(req) },
+                        onDismiss = {
+                            miniPlayerOpen = false
+                            navFocusTick++
+                        },
+                        seekStepSec = prefs.seekStepSec,
+                    )
+                }
             }
 
             if (recentsOpen) {
-                RecentsDialog(
-                    installedApps = state.apps,
-                    onDismiss = { recentsOpen = false },
-                )
+                androidx.compose.runtime.CompositionLocalProvider(LocalPlayerActive provides (state.player != null)) {
+                    RecentsDialog(
+                        installedApps = state.apps,
+                        onDismiss = {
+                            recentsOpen = false
+                            navFocusTick++
+                        },
+                    )
+                }
             }
 
-            if (screensaverOpen) {
+            if (screensaverOpen && state.player == null) {
                 ScreensaverOverlay(
                     onDismiss = {
                         screensaverOpen = false
@@ -771,7 +803,10 @@ fun AppRoot(store: SettingsStore) {
                 UniversalSearchDialog(
                     prefs = prefs,
                     state = state,
-                    onDismiss = { searchOpen = false },
+                    onDismiss = {
+                        searchOpen = false
+                        navFocusTick++
+                    },
                     onAction = { action ->
                         searchOpen = false
                         when (action) {
@@ -785,10 +820,6 @@ fun AppRoot(store: SettingsStore) {
                                 ),
                             )
                             is SearchAction.Play -> state.play(action.request)
-                            is SearchAction.Library -> {
-                                tabName = Tab.Cinema.name
-                                librarySeed = action.key
-                            }
                             is SearchAction.OpenTab -> {
                                 // "Weather" is a pane of Apps now; send it there.
                                 if (action.tab.equals("weather", true)) {
@@ -803,7 +834,8 @@ fun AppRoot(store: SettingsStore) {
                             }
                             is SearchAction.YouTube -> {
                                 tabName = Tab.Broadcast.name
-                                scope.launch { state.searchTube(action.query) }
+                                navFocusTick++
+                                scope.launch { state.submitTubeQuery(action.query) }
                             }
                             is SearchAction.Streams -> {
                                 tabName = Tab.Cinema.name
@@ -817,7 +849,7 @@ fun AppRoot(store: SettingsStore) {
                             }
                             is SearchAction.Web -> runCatching {
                                 context.startActivity(
-                                    Intent(Intent.ACTION_VIEW, android.net.Uri.parse(action.url))
+                                    Intent(Intent.ACTION_VIEW, action.url.toUri())
                                         .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
                                 )
                             }

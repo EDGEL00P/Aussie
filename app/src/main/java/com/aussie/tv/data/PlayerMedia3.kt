@@ -22,6 +22,7 @@ import androidx.media3.datasource.DataSpec
 import androidx.media3.datasource.TransferListener
 import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.ExoPlaybackException
+import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.ForwardingRenderer
 import androidx.media3.exoplayer.LoadControl
 import androidx.media3.exoplayer.Renderer
@@ -563,7 +564,7 @@ object DisplayModePicker {
         val size = if (resolution && width > 0 && height > 0) {
             sizes.filter { it.first >= width * 0.95 && it.second >= height * 0.95 }
                 .minByOrNull { it.first * it.second }
-                ?: sizes.maxByOrNull { it.first * it.second }!!
+                ?: throw IllegalStateException("No suitable video size found")
         } else {
             current.width to current.height
         }
@@ -644,18 +645,59 @@ object DisplayModePicker {
 }
 
 /**
+ * Per-player A/V sync values (decisions.md: delay ownership is per player session,
+ * never static or global). Created with the player, so a parked mini-player keeps
+ * its own delays while another title plays with different ones.
+ */
+@OptIn(UnstableApi::class)
+class AvSync internal constructor() {
+    @Volatile internal var subtitleDelayUs: Long = 0L
+        private set
+    @Volatile internal var audioDelayUs: Long = 0L
+        private set
+
+    fun setSubtitleDelayMs(ms: Int) {
+        subtitleDelayUs = ms.coerceIn(-SubtitleDelayRenderer.MAX_MS, SubtitleDelayRenderer.MAX_MS) * 1000L
+    }
+
+    fun setAudioDelayMs(ms: Int) {
+        audioDelayUs = ms.coerceIn(-AudioDelaySink.MAX_MS, AudioDelaySink.MAX_MS) * 1000L
+    }
+
+    val subtitleDelayMs: Int get() = (subtitleDelayUs / 1000L).toInt()
+    val audioDelayMs: Int get() = (audioDelayUs / 1000L).toInt()
+
+    companion object {
+        private val sessions =
+            java.util.Collections.synchronizedMap(java.util.WeakHashMap<androidx.media3.exoplayer.ExoPlayer, AvSync>())
+
+        /** The session for [player]; one is created on demand for players built elsewhere. */
+        fun of(player: androidx.media3.exoplayer.ExoPlayer?): AvSync? = player?.let { p ->
+            synchronized(sessions) { sessions.getOrPut(p) { AvSync() } }
+        }
+
+        internal fun attach(player: androidx.media3.exoplayer.ExoPlayer, avSync: AvSync) {
+            synchronized(sessions) { sessions[player] = avSync }
+        }
+    }
+}
+
+/**
  * Live subtitle timing shift (±10 s).
  * Wraps Media3's `TextRenderer` and shifts positions by `-delayUs` on every render.
  */
 @OptIn(UnstableApi::class)
 class SubtitleDelayRenderer private constructor(
     renderer: Renderer,
+    private val avSync: AvSync,
     private val shown: Shown,
 ) : ForwardingRenderer(renderer) {
 
     private var appliedUs = 0L
     private var streamOffsetUs = 0L
     private var timedCues = false
+
+    private fun delayUs(): Long = avSync.subtitleDelayUs
 
     private fun shift(positionUs: Long): Long =
         if (positionUs == C.TIME_UNSET || positionUs == C.TIME_END_OF_SOURCE) positionUs else positionUs - appliedUs
@@ -677,7 +719,7 @@ class SubtitleDelayRenderer private constructor(
         offsetUs: Long,
         mediaPeriodId: MediaSource.MediaPeriodId,
     ) {
-        appliedUs = delayUs
+        appliedUs = delayUs()
         noteStream(formats, offsetUs)
         super.enable(
             configuration,
@@ -706,13 +748,13 @@ class SubtitleDelayRenderer private constructor(
 
     @Throws(ExoPlaybackException::class)
     override fun resetPosition(positionUs: Long, sampleStreamIsResetToKeyFrame: Boolean) {
-        appliedUs = delayUs
+        appliedUs = delayUs()
         super.resetPosition(shift(positionUs), sampleStreamIsResetToKeyFrame)
     }
 
     @Throws(ExoPlaybackException::class)
     override fun render(positionUs: Long, elapsedRealtimeUs: Long) {
-        val now = delayUs
+        val now = delayUs()
         if (now != appliedUs) {
             val later = now > appliedUs
             appliedUs = now
@@ -755,18 +797,9 @@ class SubtitleDelayRenderer private constructor(
     companion object {
         const val MAX_MS = 10_000
 
-        @Volatile
-        private var delayUs = 0L
-
-        fun setDelayMs(ms: Int) {
-            delayUs = ms.coerceIn(-MAX_MS, MAX_MS) * 1000L
-        }
-
-        fun getDelayMs(): Int = (delayUs / 1000L).toInt()
-
-        fun create(output: TextOutput, outputLooper: Looper?): Renderer {
+        fun create(output: TextOutput, outputLooper: Looper?, avSync: AvSync): Renderer {
             val shown = Shown(output, outputLooper)
-            return SubtitleDelayRenderer(TextRenderer(shown, null), shown)
+            return SubtitleDelayRenderer(TextRenderer(shown, null), avSync, shown)
         }
     }
 }
@@ -776,27 +809,21 @@ class SubtitleDelayRenderer private constructor(
  * Shifts `AudioSink.getCurrentPositionUs` so video moves relative to sound immediately.
  */
 @OptIn(UnstableApi::class)
-class AudioDelaySink private constructor(sink: AudioSink) : ForwardingAudioSink(sink) {
+class AudioDelaySink private constructor(
+    sink: AudioSink,
+    private val avSync: AvSync,
+) : ForwardingAudioSink(sink) {
 
     override fun getCurrentPositionUs(sourceEnded: Boolean): Long {
         val position = super.getCurrentPositionUs(sourceEnded)
         if (position == AudioSink.CURRENT_POSITION_NOT_SET) return position
-        return max(0L, position + delayUs)
+        return max(0L, position + avSync.audioDelayUs)
     }
 
     companion object {
         const val MAX_MS = 5_000
 
-        @Volatile
-        private var delayUs = 0L
-
-        fun setDelayMs(ms: Int) {
-            delayUs = ms.coerceIn(-MAX_MS, MAX_MS) * 1000L
-        }
-
-        fun getDelayMs(): Int = (delayUs / 1000L).toInt()
-
-        fun wrap(sink: AudioSink): AudioSink = AudioDelaySink(sink)
+        fun wrap(sink: AudioSink, avSync: AvSync): AudioSink = AudioDelaySink(sink, avSync)
     }
 }
 

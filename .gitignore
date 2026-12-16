@@ -8,3 +8,22 @@ local.properties
 captures/
 .externalNativeBuild/
 .cxx/
+
+# Local scratch: build logs, audit notes, Kotlin session data. They are not source.
+build-*.txt
+__audit_*.txt
+.kotlin/
+*.log
+handoffs/
+reports/
+tools/
+.kill-gradle.ps1
+.list-java.ps1
+AUDIT_RESULTS.md
+RESEARCH_AUDIT.md
+REVIEWER_NOTES.md
+ALL-AGENTS-GLOBAL-MD.md
+INSTALL-TASK-OBSERVER-MD.md
+
+# Agent gate runtime state (audit log, selftest) — not source
+.opencode/state/

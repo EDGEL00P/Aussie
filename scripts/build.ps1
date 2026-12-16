@@ -8,8 +8,7 @@ param(
 
 $ErrorActionPreference = "Stop"
 
-$sdk = "C:\dev\ShieldTV\CartelTV\.android-sdk"
-$env:JAVA_HOME = Join-Path $sdk "jdk-21.0.9+10"
+$sdk = "$env:LOCALAPPDATA\Android\Sdk"
 $env:ANDROID_HOME = $sdk
 $env:ANDROID_SDK_ROOT = $sdk
 

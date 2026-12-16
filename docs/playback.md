@@ -5,8 +5,7 @@ platform's media session and the external-player handoff both hang off that same
 follows the path in order.
 
 Files: `data/AppState.kt`, `data/PlayerMedia3.kt`, `data/MediaSessionBridge.kt`,
-`data/ExternalPlayerBridge.kt`, `data/PlaybackResolver.kt`, `ui/PlayerScreen.kt`,
-`ui/Root.kt`, `MainActivity.kt`.
+`data/ExternalPlayerBridge.kt`, `ui/PlayerScreen.kt`, `ui/Root.kt`, `MainActivity.kt`.
 
 ## 1. A screen asks to play
 
@@ -23,6 +22,17 @@ state.play(request, upcoming)
 `PlayRequest` carries the address, headers, title, subtitle, art URL, `mediaKey`, `progressKey`,
 `startPositionMs`, and the flags `isLive` and `transient`.
 
+`progressKey` and every per-title store use one format, built by `MediaKeys` in
+`data/MediaModel.kt`: `imdb:tt0133093` when an IMDb id is known, else `tmdb:movie:603` or
+`tmdb:tv:1399`, and an episode adds `:S1E2`. The kind is always `movie` or `tv`. Do not build a key
+by hand; call `MediaKeys.forTitle`.
+
+Before this format existed, resolved plays were keyed `tmdb:<id>:S<n>E<n>` (no kind) and media refs
+`imdb:<type>:<tt…>`. Pre-ME2 rows are NOT migrated: the old key carries no kind, so rewriting it
+would need a TMDB lookup per row and could still guess wrong. Accepted cost: resume positions and
+watched flags stored under the old format are orphaned once, on the update that introduced ME2.
+New rows land on the new format and never move again.
+
 `AppState.play()` is the only door. It does four things:
 
 1. **Resolves a Stalker command.** A channel from a portal carries a command, not an address. If the
@@ -32,15 +42,16 @@ state.play(request, upcoming)
 3. **Closes the wall.** `multiviewOpen = false`, and the source list closes.
 4. **Sets the request.** `queue = upcoming`, then `player = request`.
 
-`player` is `mutableStateOf<PlayRequest?>` on `AppState` (line 182). That is the whole handoff to the
-UI: `Root.kt:642` renders `PlayerScreen(request = …)` whenever it is not null. `playNext()` sets it
+`player` is `mutableStateOf<PlayRequest?>` on `AppState` (`AppState.kt:180`). That is the whole handoff to the
+UI: `Root.kt:664` renders `PlayerScreen(request = …)` whenever it is not null. `playNext()` sets it
 to the next queued request instead.
 
 Before this point, a source becomes a request in one of three ways: `AppState.playSourceAt()` walks a
 source list, `AppState.playDebrid()` asks `DebridRepository`, and `AppState.playCatalog()` ranks and
-retries. `PlaybackResolver` is the clean seam for the first two: `DefaultPlaybackResolver` turns a
-`PlayableSource` into a `PlayRequest`, or returns `ResolveState.Error`. It returns an error for
-YouTube and catalog scrape, because `AppState` owns those two paths.
+retries. Each of the three builds its own `PlayRequest`, and each resolves through one shared step:
+`StreamResolver.resolve` follows addon redirect chains once and rejects provider error clips
+(`AppState.kt:1875`), while a debrid torrent's kept link comes from `ResolvedLinks`. There is no
+other resolver.
 
 ## 2. `PlayerScreen` builds the player
 

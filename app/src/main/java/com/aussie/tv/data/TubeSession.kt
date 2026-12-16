@@ -27,6 +27,8 @@ object TubeSession {
     private val refreshLock = Mutex()
     private val generation = java.util.concurrent.atomic.AtomicLong(0L)
 
+    fun currentGeneration(): Long = generation.get()
+
     @Volatile private var cached: CachedAccess? = null
     @Volatile private var retryAfterMs = 0L
 
@@ -36,7 +38,13 @@ object TubeSession {
     private fun refreshToken(context: Context): String {
         val p = prefs(context)
         val enc = p.getString(KEY_REFRESH_ENC, null)
-        com.aussie.tv.data.SecurePrefs.decrypt(enc)?.takeIf { it.isNotBlank() }?.let { return it }
+        if (!enc.isNullOrBlank()) {
+            val decrypted = com.aussie.tv.data.SecurePrefs.decrypt(enc)
+            if (!decrypted.isNullOrBlank()) return decrypted
+            // Keystore key was invalidated/lost so ciphertext can never decrypt; purge so
+            // signedIn() stops falsely claiming a live session and the user can sign in again.
+            p.edit().remove(KEY_REFRESH_ENC).apply()
+        }
         val legacy = p.getString(KEY_REFRESH, "").orEmpty()
         if (legacy.isNotBlank()) {
             // Migrate legacy plain token to encrypted storage.
@@ -106,6 +114,7 @@ object TubeSession {
         generation.incrementAndGet()
         retryAfterMs = 0L
         invalidate()
+        TubeSubs.invalidateCache()
         signedIn(context)
     }
 
@@ -123,6 +132,7 @@ object TubeSession {
         retryAfterMs = 0L
         invalidate()
         TubeAccount.clearSession()
+        TubeSubs.invalidateCache()
         // Best effort on IO: decrypt and ask Google to retire the refresh token.
         revokeScope.launch {
             val refresh = com.aussie.tv.data.SecurePrefs.decrypt(enc)?.takeIf { it.isNotBlank() } ?: legacy.orEmpty()

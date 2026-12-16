@@ -33,7 +33,9 @@ import com.aussie.tv.data.Net
 import com.aussie.tv.data.SportLogos
 import com.aussie.tv.data.attempt
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import kotlin.math.max
 
@@ -43,62 +45,77 @@ private val logoCache = object : android.util.LruCache<String, ImageBitmap>(8 * 
 }
 
 /** Addresses that failed to load, with a 3-minute TTL so transient offline failures recover automatically. */
-private val failedLogos = LinkedHashMap<String, Long>(128, 0.75f, true)
+private val failedLogos = java.util.concurrent.ConcurrentHashMap<String, Long>()
 private const val LOGO_FAIL_TTL_MS = 3 * 60_000L
+private val logoPermits = kotlinx.coroutines.sync.Semaphore(6)
+private val logoInFlight = java.util.concurrent.ConcurrentHashMap<String, kotlinx.coroutines.Deferred<ImageBitmap?>>()
+private val logoFetchScope = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.SupervisorJob() + Dispatchers.IO)
 
 private fun isFailedLogo(key: String): Boolean {
     val at = failedLogos[key] ?: return false
-    if (System.currentTimeMillis() - at < LOGO_FAIL_TTL_MS) return true
-    failedLogos.remove(key)
-    return false
+    return System.currentTimeMillis() - at < LOGO_FAIL_TTL_MS
 }
 
 private fun markFailedLogo(key: String) {
-    failedLogos[key] = System.currentTimeMillis()
+    val now = System.currentTimeMillis()
     if (failedLogos.size > 500) {
-        val it = failedLogos.entries.iterator()
-        while (it.hasNext() && failedLogos.size > 400) { it.next(); it.remove() }
+        failedLogos.entries.removeIf { now - it.value >= LOGO_FAIL_TTL_MS }
+        if (failedLogos.size > 500) failedLogos.clear()
     }
+    failedLogos[key] = now
 }
 
 private val logosInitMutex = kotlinx.coroutines.sync.Mutex()
 
 /** Bundled (asset://) or remote logo, decoded small. Null when it cannot be read. */
-private suspend fun loadLogo(assets: AssetManager, url: String, maxPx: Int): ImageBitmap? =
-    withContext(Dispatchers.IO) {
-        attempt {
-            val bytes = if (url.startsWith("asset://")) {
-                assets.open(url.removePrefix("asset://")).use { it.readBytes() }
-            } else {
-                // The shared client: Secure DNS, cancellation, and a socket that is always closed.
-                Net.bytes(url, timeoutMs = 10_000)
+private suspend fun loadLogo(assets: AssetManager, url: String, maxPx: Int): ImageBitmap? {
+    val safeMaxPx = maxPx.coerceAtLeast(1)
+    val key = "$url@$safeMaxPx"
+    logoCache.get(key)?.let { return it }
+    val deferred = logoInFlight.computeIfAbsent(key) {
+        logoFetchScope.async {
+            try {
+                logoPermits.withPermit {
+                    attempt {
+                        val bytes = if (url.startsWith("asset://")) {
+                            assets.open(url.removePrefix("asset://")).use { it.readBytes() }
+                        } else {
+                            // The shared client: Secure DNS, cancellation, and a socket that is always closed.
+                            Net.bytes(url, timeoutMs = 10_000)
+                        }
+                        // Large artwork is sampled down while it decodes, not decoded whole and shrunk after.
+                        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                        BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
+                        if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return@attempt null
+                        var sample = 1
+                        while (bounds.outWidth / (sample * 2) >= safeMaxPx || bounds.outHeight / (sample * 2) >= safeMaxPx) {
+                            sample *= 2
+                        }
+                        val options = BitmapFactory.Options().apply { inSampleSize = sample }
+                        val raw = BitmapFactory.decodeByteArray(bytes, 0, bytes.size, options) ?: return@attempt null
+                        val widest = max(raw.width, raw.height)
+                        val scaled = if (widest > safeMaxPx) {
+                            // Both dimensions are bounded: a tall crest costs what a wide one does.
+                            val ratio = safeMaxPx.toFloat() / widest
+                            val out = Bitmap.createScaledBitmap(
+                                raw,
+                                max(1, (raw.width * ratio).toInt()),
+                                max(1, (raw.height * ratio).toInt()),
+                                true,
+                            )
+                            if (out !== raw) raw.recycle()
+                            out
+                        } else raw
+                        scaled.asImageBitmap()
+                    }.getOrNull()
+                }
+            } finally {
+                logoInFlight.remove(key)
             }
-            // Large artwork is sampled down while it decodes, not decoded whole and shrunk after.
-            val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-            BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
-            if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return@attempt null
-            val options = BitmapFactory.Options().apply {
-                inSampleSize = generateSequence(1) { it * 2 }
-                    .takeWhile { bounds.outWidth / (it * 2) >= maxPx && bounds.outHeight / (it * 2) >= maxPx }
-                    .lastOrNull() ?: 1
-            }
-            val raw = BitmapFactory.decodeByteArray(bytes, 0, bytes.size, options) ?: return@attempt null
-            val widest = max(raw.width, raw.height)
-            val scaled = if (widest > maxPx) {
-                // Both dimensions are bounded: a tall crest costs what a wide one does.
-                val ratio = maxPx.toFloat() / widest
-                val out = Bitmap.createScaledBitmap(
-                    raw,
-                    max(1, (raw.width * ratio).toInt()),
-                    max(1, (raw.height * ratio).toInt()),
-                    true,
-                )
-                if (out !== raw) raw.recycle()
-                out
-            } else raw
-            scaled.asImageBitmap()
-        }.getOrNull()
+        }
     }
+    return deferred.await()
+}
 
 /** A logo's journey: one that failed must be told apart from one still loading. */
 private sealed interface LogoState {
@@ -230,7 +247,7 @@ fun LeagueLogo(key: String?, short: String, size: Dp, modifier: Modifier = Modif
         modifier
             .size(size)
             .clip(RoundedCornerShape(size * 0.22f))
-            .background(if (url != null) Color(0xFFF4EFE6) else MaterialTheme.colorScheme.surfaceContainerHigh),
+            .background(if (url != null) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceContainerHigh),
         contentAlignment = Alignment.Center,
     ) {
         if (url != null) {
@@ -262,7 +279,7 @@ fun SportIcon(sportKey: String?, size: Dp, modifier: Modifier = Modifier) {
             modifier
                 .size(size)
                 .clip(RoundedCornerShape(size * 0.22f))
-                .background(Color(0xFFF4EFE6)),
+                .background(MaterialTheme.colorScheme.primary),
             contentAlignment = Alignment.Center,
         ) {
             LogoImage(url, Modifier.fillMaxSize().padding(size * 0.12f), maxPx = 128, topSquare = true)

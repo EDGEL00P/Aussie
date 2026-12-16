@@ -6,6 +6,7 @@ import java.io.File
 object ConfigWatch {
 
     const val FILE_NAME = "aussie-config.json"
+    private const val MAX_CONFIG_BYTES = 256 * 1024L
 
     /**
      * Reads a config dropped into the app's external files dir. It can be
@@ -17,14 +18,18 @@ object ConfigWatch {
     fun importIfPresent(context: Context, store: SettingsStore): Boolean {
         val dir = context.getExternalFilesDir(null) ?: return false
         val file = File(dir, FILE_NAME)
-        if (!file.exists()) return false
+        if (!file.exists() || file.length() > MAX_CONFIG_BYTES) return false
         val text = runCatching { file.readText() }.getOrNull() ?: return false
-        val prefs = runCatching { ConfigImport.fromJson(text, store.current) }.getOrNull() ?: return false
-        store.update { prefs }
+        // Parse and validate once off-lock, then merge atomically against the latest state.
+        val parsed = runCatching { ConfigImport.extractSettingsObject(text) }.getOrNull() ?: return false
+        // A pushed file is a silent import: it must not repoint the app-update source.
+        parsed.remove("updateUrl")
+        store.update { current -> ConfigImport.applyJson(parsed, current) }
+        // The file carries every pasted key, so consume it outright: renaming it to
+        // ".applied" kept the secrets on app-external storage indefinitely.
         runCatching {
-            val applied = File(dir, "$FILE_NAME.applied")
-            if (applied.exists()) applied.delete()
-            file.renameTo(applied)
+            File(dir, "$FILE_NAME.applied").delete()
+            file.delete()
         }
         return true
     }

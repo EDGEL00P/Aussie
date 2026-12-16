@@ -53,7 +53,7 @@ import kotlinx.coroutines.launch
 enum class AppsPane(val label: String) { Apps("apps"), Weather("weather") }
 
 /** One app cell: wide enough for a two-word name at 15 sp from the couch. */
-private val TILE_MIN_WIDTH = 138.dp
+private val TILE_MIN_WIDTH = TvLayout.shelfTileMinWidth
 
 /**
  * The app library: pane switch, folder/hidden/recents/refresh actions, search,
@@ -124,7 +124,6 @@ fun AppsScreen(
                     createFolderSeedPkg = null
                     createFolderOpen = true
                 },
-                Modifier.focusProperties { left = paneFocus },
                 glyph = Glyph.Folder,
             )
             if (hiddenCount > 0) {
@@ -149,20 +148,20 @@ fun AppsScreen(
         Spacer(Modifier.height(TvLayout.contentTopGap))
         Row(Modifier.fillMaxWidth().height(22.dp), verticalAlignment = Alignment.CenterVertically) {
             Txt("01", cond(12.sp, MaterialTheme.colorScheme.primary, 2.sp), maxLines = 1)
-            Spacer(Modifier.width(8.dp))
+            Spacer(Modifier.width(Space.xs))
             Box(Modifier.width(2.dp).height(12.dp).background(MaterialTheme.colorScheme.primary))
-            Spacer(Modifier.width(10.dp))
+            Spacer(Modifier.width(Space.sm))
             Txt(stringResource(R.string.apps_section_title).uppercase(), cond(16.sp, MaterialTheme.colorScheme.onSurface, 2.8.sp), maxLines = 1)
-            Spacer(Modifier.width(12.dp))
+            Spacer(Modifier.width(Space.md))
             Hairline(Modifier.weight(1f))
-            Spacer(Modifier.width(10.dp))
+            Spacer(Modifier.width(Space.sm))
             Txt(
                 when {
                     state.apps.isEmpty() -> "SCANNING"
                     query.isBlank() -> "${state.apps.size} INSTALLED"
                     else -> "${filtered.size} OF ${state.apps.size}"
                 },
-                slab(10.sp, MaterialTheme.colorScheme.muted, 1.6.sp),
+                labelCaps(10.sp, MaterialTheme.colorScheme.muted, 1.6.sp),
                 maxLines = 1,
             )
         }
@@ -189,15 +188,15 @@ fun AppsScreen(
 
         if (state.apps.isEmpty()) {
             EmptyPanel(
-                title = "No Apps Found",
-                message = "No apps were found on this device. Refresh to scan again.",
+                title = stringResource(R.string.apps_empty_title),
+                message = stringResource(R.string.apps_empty_body),
                 action = stringResource(R.string.action_refresh),
                 onAction = { rescan() },
             )
         } else if (filtered.isEmpty() && (searching || shelf.folders.isEmpty())) {
             EmptyPanel(
-                title = "No Matching Apps",
-                message = "No apps match your search. Clear the search to view all ${state.apps.size} apps.",
+                title = stringResource(R.string.apps_no_match_title),
+                message = stringResource(R.string.apps_no_match_body, state.apps.size),
                 action = stringResource(R.string.action_clear_search),
                 onAction = { query = "" },
             )
@@ -207,12 +206,12 @@ fun AppsScreen(
                 LazyVerticalGrid(
                     columns = GridCells.Fixed(columns),
                     modifier = Modifier.fillMaxSize(),
-                    contentPadding = PaddingValues(bottom = TvLayout.shelfEndPadding),
+                    contentPadding = PaddingValues(start = Space.xs, end = Space.xs, top = Space.xs, bottom = TvLayout.shelfEndPadding),
                     horizontalArrangement = Arrangement.spacedBy(TvLayout.shelfDenseGap),
                     verticalArrangement = Arrangement.spacedBy(TvLayout.shelfDenseGap),
                 ) {
                     if (!searching) {
-                        items(shelf.folders, key = { "folder:${it.id}" }) { folder ->
+                        items(shelf.folders.distinctBy { it.id }, key = { "folder:${it.id}" }) { folder ->
                             val entries = remember(folder, state.apps, shelf.customLabels) {
                                 shelf.folderEntries(folder, state.apps)
                             }
@@ -481,14 +480,14 @@ fun AppsScreen(
         val entries = remember(folder, state.apps, shelf.customLabels) {
             shelf.folderEntries(folder, state.apps)
         }
-        var folderAppMenu by remember { mutableStateOf<AppEntry?>(null) }
+        var folderAppMenu by remember(folder.id) { mutableStateOf<AppEntry?>(null) }
         DialogFrame(onDismiss = { openFolderId = null }, width = 760.dp) {
             Row(
                 Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Txt(folder.name, display(24.sp), maxLines = 1)
+                Txt(folder.name, display(24.sp), modifier = Modifier.weight(1f), maxLines = 1)
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     GhostButton(
                         stringResource(R.string.folder_add_apps),
@@ -510,6 +509,7 @@ fun AppsScreen(
                 LazyVerticalGrid(
                     columns = GridCells.Fixed(4),
                     modifier = Modifier.fillMaxWidth().heightIn(max = 360.dp),
+                    contentPadding = PaddingValues(horizontal = Space.xs, vertical = Space.xs),
                     horizontalArrangement = Arrangement.spacedBy(10.dp),
                     verticalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
@@ -565,12 +565,17 @@ fun AppsScreen(
             DialogFrame(onDismiss = { addAppsFolderId = null }, width = 560.dp, scroll = true) {
                 Txt("${stringResource(R.string.folder_add_apps)} — ${folder.name}", display(20.sp), maxLines = 1)
                 Spacer(Modifier.height(12.dp))
-                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Column(
+                    Modifier.padding(horizontal = Space.xs, vertical = Space.xxs),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
                     all.forEach { app ->
                         val inside = app.packageName in folder.packages
                         Focusable(
                             modifier = Modifier.fillMaxWidth(),
                             shape = RoundedCornerShape(Radii.sm),
+                            focusBorder = MaterialTheme.colorScheme.focus,
+                            scaleTo = FocusScale.row,
                             onClick = {
                                 AppShelfStore.update(context) {
                                     if (inside) AppShelfCodec.removeFromFolder(it, folder.id, app.packageName)
@@ -583,7 +588,7 @@ fun AppsScreen(
                                 horizontalArrangement = Arrangement.SpaceBetween,
                                 verticalAlignment = Alignment.CenterVertically,
                             ) {
-                                Txt(app.label, body(15.sp, MaterialTheme.colorScheme.onSurface), maxLines = 1)
+                                Txt(app.label, body(15.sp, MaterialTheme.colorScheme.onSurface), modifier = Modifier.weight(1f), maxLines = 1)
                                 GlyphIcon(
                                     if (inside) Glyph.CheckCircle else Glyph.Plus,
                                     18.dp,
@@ -653,11 +658,11 @@ private fun PaneChip(
         baseBorder = if (selected) MaterialTheme.colorScheme.primary.copy(alpha = 0.55f) else Color.Transparent,
         focusBorder = Color.Transparent,
         background = when {
-            focused -> MaterialTheme.colorScheme.onSurface
+            focused -> MaterialTheme.colorScheme.focus
             selected -> MaterialTheme.colorScheme.primary.copy(alpha = 0.20f)
             else -> Color.Transparent
         },
-        scaleTo = 1.04f,
+        scaleTo = FocusScale.chip,
         onFocus = { focused = it },
         onClick = onClick,
     ) {
@@ -667,7 +672,7 @@ private fun PaneChip(
         ) {
             Txt(
                 text.uppercase(),
-                slab(11.sp, if (focused) MaterialTheme.colorScheme.background else if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant, 2.sp),
+                labelCaps(11.sp, if (focused) MaterialTheme.colorScheme.onPrimary else if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant, 2.sp),
                 maxLines = 1,
             )
         }

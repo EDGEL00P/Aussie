@@ -9,33 +9,6 @@ import javax.xml.parsers.DocumentBuilderFactory
 class GlassAndLocaleTest {
 
     @Test
-    fun stackBlurSmoothsStepEdgeAndPreservesAlpha() {
-        val w = 16
-        val h = 16
-        val pixels = IntArray(w * h) { idx ->
-            val x = idx % w
-            if (x < w / 2) 0xFF000000.toInt() else 0xFFFFFFFF.toInt()
-        }
-        BlurredBackdropCache.stackBlurArgb(pixels, w, h, radius = 3)
-
-        // Boundary pixel must now be smoothed between 0 and 255, with alpha 0xFF intact.
-        val centerPx = pixels[(h / 2) * w + (w / 2)]
-        val alpha = (centerPx ushr 24) and 0xFF
-        val red = (centerPx ushr 16) and 0xFF
-        assertEquals(0xFF, alpha)
-        assertTrue("Expected smoothed mid-tone red, got $red", red in 60..220)
-    }
-
-    @Test
-    fun glassStyleParsesWithSafeDefault() {
-        assertEquals(GlassStyle.Off, GlassStyle.fromKey("off"))
-        assertEquals(GlassStyle.Crystal, GlassStyle.fromKey("CRYSTAL"))
-        assertEquals(GlassStyle.Oled, GlassStyle.fromKey("oled"))
-        assertEquals(GlassStyle.Frosted, GlassStyle.fromKey("unknown"))
-        assertEquals(GlassStyle.Frosted, GlassStyle.fromKey(null))
-    }
-
-    @Test
     fun allStarterLocalesMatchBaseStringsKeys() {
         val resRoot = listOf(File("src/main/res"), File("app/src/main/res")).first { it.isDirectory }
         val baseKeys = readStringKeys(File(resRoot, "values/strings.xml"))

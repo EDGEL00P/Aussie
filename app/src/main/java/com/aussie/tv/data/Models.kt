@@ -347,12 +347,13 @@ data class PlayRequest(
     val startPositionMs: Long = 0L,
     /** Maturity/age rating (PG-13, MA 15+, TV-MA) shown beside playback badges. */
     val certification: String? = null,
+    /** Transient playback (e.g. trailers): never saves resume, marks watched, scrobbles, or publishes Watch Next. */
+    val transient: Boolean = false,
 ) {
-    /** Best available key for persisted progress. Never blank. */
+    /** Best available key for persisted progress, in the app's one key format. Never blank. */
     val progressKey: String
         get() = mediaKey?.takeIf { it.isNotBlank() }
-            ?: imdbId?.takeIf { it.isNotBlank() }?.let { "imdb:$it" }
-            ?: tmdbId?.takeIf { it > 0 }?.let { "tmdb:$it" }
+            ?: MediaKeys.forTitle(imdbId, tmdbId, mediaType, season, episode)
             ?: "url:${url.hashCode()}"
 }
 

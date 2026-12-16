@@ -6,6 +6,7 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import org.json.JSONArray
 import org.json.JSONObject
 import java.net.URLEncoder
@@ -27,6 +28,10 @@ data class ScrapedStream(
     val sizeBytes: Long = 0L,
     /** Local title relevance, filled by the fused ranker. */
     val relevance: Double = 0.0,
+    /** Stremio behaviorHints.proxyHeaders.request headers needed to open direct streams. */
+    val headers: Map<String, String> = emptyMap(),
+    /** Stremio behaviorHints.bingeGroup for keeping the same release group across episodes. */
+    val bingeGroup: String? = null,
 ) {
     /** One release: the same hash can hold many files, so the file is part of the key. */
     val identity: String
@@ -41,6 +46,23 @@ data class ScrapedStream(
 object ScraperRepository {
 
     private const val TIMEOUT = 30_000
+
+    /** No source may hold the whole search: after this its answer is dropped. */
+    private const val SOURCE_DEADLINE_MS = 7_000L
+
+    /** The search keeps 150 results, so only this many hashes are worth a probe. */
+    private const val MAX_CACHE_HASHES = 200
+
+    /** One cache probe per search, however many chunks the provider wants. */
+    private const val CACHE_PROBE_DEADLINE_MS = 20_000L
+
+    /**
+     * Runs one source under a deadline. A slow or rate-limited host costs its own
+     * 7 s and nothing more; the other sources still answer. A cancel from the
+     * caller is not caught here, so closing the Finder stops the search at once.
+     */
+    private suspend fun source(block: suspend () -> List<ScrapedStream>): List<ScrapedStream> =
+        withTimeoutOrNull(SOURCE_DEADLINE_MS) { attempt { block() }.getOrNull() } ?: emptyList()
 
     private fun typeOf(mediaType: String): String =
         if (mediaType.equals("tv", true) || mediaType.equals("show", true) || mediaType.equals("series", true)) "series" else "movie"
@@ -87,15 +109,26 @@ object ScraperRepository {
     }
 
     /**
-     * One TorBox cache check per search, for every hash that came back. The
-     * cached flag feeds the fused ranking, so cached releases come first and an
-     * uncached one is labelled before anyone presses play.
+     * One cache check per search, for the releases that can reach the list. The
+     * probe is capped and has one deadline, so a wide fan-out cannot turn a
+     * search into a minute of probing. The cached flag feeds the fused ranking,
+     * so cached releases come first and an uncached one is labelled before
+     * anyone presses play.
      */
     private suspend fun List<ScrapedStream>.withTorBoxCache(prefs: Prefs): List<ScrapedStream> {
-        if (prefs.tbKey.isBlank() && prefs.pmKey.isBlank()) return this
-        val hashes = mapNotNull { normalizeHash(it.infoHash) }.distinct()
+        val active = DebridRepository.activeProvider(prefs)
+        if (active != "tb" && active != "pm") return this
+        // Only what the rank cut can keep is worth a hash probe.
+        val reachable = sortedWith(
+            compareByDescending<ScrapedStream> { it.cached }
+                .thenByDescending { it.playabilityRank() }
+                .thenByDescending { it.resolutionRank() },
+        ).take(MAX_CACHE_HASHES)
+        val hashes = reachable.mapNotNull { normalizeHash(it.infoHash) }.distinct()
         if (hashes.isEmpty()) return this
-        val cached = DebridRepository.cachedHashes(prefs, hashes) ?: return this
+        val cached = withTimeoutOrNull(CACHE_PROBE_DEADLINE_MS) {
+            DebridRepository.cachedHashes(prefs, hashes)
+        } ?: return this
         return map { stream ->
             val hash = normalizeHash(stream.infoHash)
             if (hash != null && hash in cached) stream.copy(cached = true) else stream
@@ -133,7 +166,7 @@ object ScraperRepository {
             }
             jobs += async { dmmById(imdbId) }
             jobs += async { eztv(imdbId) }
-            jobs += async { prowlarr(prefs, imdbId) }
+            jobs += async { prowlarr(prefs, imdbId, "series", season, episode) }
             jobs.awaitAll().flatten().withTorBoxCache(prefs).rank(imdbId)
         }
     }
@@ -149,22 +182,22 @@ object ScraperRepository {
             val id = SearchText.imdbId(raw)
             // Release tags and episode numbers are noise in a title search.
             val phrase = SearchText.searchPhrase(raw).ifBlank { raw }
+            val type = typeOf(mediaType)
             coroutineScope {
                 val jobs = ArrayList<Deferred<List<ScrapedStream>>>()
                 if (id != null) {
-                    val type = typeOf(mediaType)
                     FreeSources.templates(prefs).forEach { addon ->
                         jobs += async { fetchAddon(addon, id, type) }
                     }
                     jobs += async { dmmById(id) }
                     jobs += async { eztv(id) }
                     jobs += async { yts(id) }
-                    jobs += async { prowlarr(prefs, id) }
+                    jobs += async { prowlarr(prefs, id, type) }
                 } else {
                     jobs += async { dmmSearch(phrase) }
                     jobs += async { torznabJson(phrase) }
                     jobs += async { torznabXml(phrase) }
-                    jobs += async { prowlarr(prefs, phrase) }
+                    jobs += async { prowlarr(prefs, phrase, type) }
                     jobs += async { yts(phrase) }
                     FreeSources.rssFeeds.forEach { feed -> jobs += async { rssFeed(feed, phrase) } }
                 }
@@ -173,39 +206,62 @@ object ScraperRepository {
         }
 
     private suspend fun fetchAddon(addon: FreeSources.Addon, imdbId: String, type: String): List<ScrapedStream> =
-        attempt {
+        source {
             val url = addon.template
                 .replace("{type}", type)
                 .replace("{id}", imdbId)
                 .replace("{imdb}", imdbId)
-            parseAddonStreams(addon.name, JSONObject(Net.get(url, timeoutMs = TIMEOUT)))
-        }.getOrDefault(emptyList())
+            // One-shot connection-error retry: recovers stale keep-alive sockets.
+            val body = try {
+                Net.get(url, timeoutMs = TIMEOUT)
+            } catch (e: java.io.IOException) {
+                if (e is java.net.SocketTimeoutException) throw e
+                Net.get(url, timeoutMs = TIMEOUT)
+            }
+            parseAddonStreams(addon.name, JSONObject(body))
+        }
 
     /**
      * Stremio stream objects: `fileIdx` sits at the object root, and
-     * `behaviorHints` carries `filename` and `videoSize`. Reading fileIdx from
-     * behaviorHints (as the old code did) dropped every file hint.
+     * `behaviorHints` carries `filename`, `videoSize`, `bingeGroup` and `proxyHeaders`.
      */
     internal fun parseAddonStreams(addon: String, root: JSONObject): List<ScrapedStream> {
         val arr = root.optJSONArray("streams") ?: return emptyList()
         val out = ArrayList<ScrapedStream>(arr.length())
         for (i in 0 until arr.length()) {
             val s = arr.optJSONObject(i) ?: continue
-            val name = s.str("title").ifBlank { s.str("name").ifBlank { "Stream ${i + 1}" } }
+            val name = s.str("title").ifBlank { s.str("description").ifBlank { s.str("name").ifBlank { "Stream ${i + 1}" } } }
             // In Stremio protocol externalUrl opens a web browser, never a playable media stream.
             val link = s.str("url")
             val hints = s.optJSONObject("behaviorHints")
             val fileIdx = s.optInt("fileIdx", -1).takeIf { it >= 0 }
             val filename = hints?.strOrNull("filename")
-            val sizeBytes = hints?.optLong("videoSize", 0L) ?: 0L
+            val sizeBytes = hints?.optLong("videoSize", 0L)?.takeIf { it > 0L }
+                ?: StreamQualityUtils.parseSizeBytes(name)
+            val bingeGroup = hints?.strOrNull("bingeGroup")
+            val reqHeaders = LinkedHashMap<String, String>()
+            hints?.optJSONObject("proxyHeaders")?.optJSONObject("request")?.let { obj ->
+                obj.keys().forEach { k ->
+                    val name = k.trim()
+                    val v = obj.str(k).replace("\r", "").replace("\n", "").trim()
+                    if (name.isNotEmpty() && v.isNotBlank() &&
+                        name.all { it in '\u0021'..'\u007E' && it != ':' } &&
+                        v.all { it == '\t' || it in '\u0020'..'\u007E' }
+                    ) {
+                        reqHeaders[name] = v
+                    }
+                }
+            }
             val declared = s.str("infoHash").ifBlank { s.str("info_hash") }
                 .lowercase(Locale.US)
                 .takeIf { it.length == 40 || it.length == 32 }
             val hash = declared ?: magnetHash(link)
+            val isDirectHttp = (link.startsWith("http://", ignoreCase = true) || link.startsWith("https://", ignoreCase = true)) &&
+                !link.contains(".torrent", ignoreCase = true)
             val playable = when {
-                link.startsWith("http") && link.contains(".torrent", ignoreCase = true) ->
+                link.startsWith("http", ignoreCase = true) && link.contains(".torrent", ignoreCase = true) ->
                     if (hash != null) magnet(hash, name) else continue
-                link.startsWith("http") -> link
+                isDirectHttp -> link
                 hash != null -> magnet(hash, name)
                 else -> continue
             }
@@ -213,12 +269,14 @@ object ScraperRepository {
                 addon = addon,
                 title = name,
                 url = playable,
-                isDebrid = link.startsWith("http") && !link.contains(".torrent", ignoreCase = true),
+                isDebrid = isDirectHttp,
                 cached = s.optBoolean("cached", false),
                 infoHash = hash,
                 fileIdx = fileIdx,
                 filename = filename,
                 sizeBytes = sizeBytes,
+                headers = reqHeaders,
+                bingeGroup = bingeGroup,
             )
         }
         return out
@@ -231,7 +289,7 @@ object ScraperRepository {
     }
 
     /** Zilean DMM hashlist search - POST JSON, no auth. */
-    private suspend fun dmmSearch(query: String): List<ScrapedStream> = attempt {
+    private suspend fun dmmSearch(query: String): List<ScrapedStream> = source {
         val body = JSONObject().put("queryText", query).toString()
         val text = Net.request(
             "POST",
@@ -241,12 +299,12 @@ object ScraperRepository {
             TIMEOUT,
         )
         parseDmm(JSONArray(text), "Zilean / DMM")
-    }.getOrDefault(emptyList())
+    }
 
     /** Same index, filtered by IMDb id - GET, no auth. */
-    private suspend fun dmmById(imdbId: String): List<ScrapedStream> = attempt {
+    private suspend fun dmmById(imdbId: String): List<ScrapedStream> = source {
         parseDmm(JSONArray(Net.get("${FreeSources.DMM_BY_ID}?imdbId=$imdbId", timeoutMs = TIMEOUT)), "DMM hashes")
-    }.getOrDefault(emptyList())
+    }
 
     private fun parseDmm(arr: JSONArray, source: String): List<ScrapedStream> {
         val out = ArrayList<ScrapedStream>()
@@ -269,10 +327,10 @@ object ScraperRepository {
     }
 
     /** StremThru Torznab: DMM + StremThru cache + DHT results, JSON output. */
-    private suspend fun torznabJson(query: String): List<ScrapedStream> = attempt {
+    private suspend fun torznabJson(query: String): List<ScrapedStream> = source {
         val url = "${FreeSources.TORZNAB_JSON}?t=search&q=${enc(query)}&o=json&limit=50"
         parseTorznabJson(JSONObject(Net.get(url, timeoutMs = TIMEOUT)))
-    }.getOrDefault(emptyList())
+    }
 
     /**
      * Torznab JSON mirrors the XML, so the hash is in the `infohash` attribute
@@ -313,7 +371,8 @@ object ScraperRepository {
                 title = title,
                 url = playable,
                 isDebrid = false,
-                cached = seeders >= 100,
+                // Seeders are not a debrid cache check: never claim CACHED from them.
+                cached = false,
                 infoHash = finalHash,
                 sizeBytes = item.str("size").toLongOrNull() ?: item.optLong("size"),
             )
@@ -322,10 +381,10 @@ object ScraperRepository {
     }
 
     /** bitmagnet Torznab only speaks XML; read the item blocks directly. */
-    private suspend fun torznabXml(query: String): List<ScrapedStream> = attempt {
+    private suspend fun torznabXml(query: String): List<ScrapedStream> = source {
         val url = "${FreeSources.TORZNAB_XML}?t=search&q=${enc(query)}&limit=50"
         parseTorznabXml(Net.get(url, timeoutMs = TIMEOUT))
-    }.getOrDefault(emptyList())
+    }
 
     /** Same Torznab XML fields as the JSON form; the hash is an attr or a magnet. */
     internal fun parseTorznabXml(xml: String): List<ScrapedStream> {
@@ -340,10 +399,17 @@ object ScraperRepository {
             """<torznab:attr[^>]*name="magneturl"[^>]*value="(magnet:[^"]+)"""",
             RegexOption.IGNORE_CASE,
         )
+        fun unescapeXml(s: String): String = s
+            .replace("&amp;", "&")
+            .replace("&lt;", "<")
+            .replace("&gt;", ">")
+            .replace("&quot;", "\"")
+            .replace("&apos;", "'")
+            .replace("&#39;", "'")
         return item.findAll(xml).take(50).mapNotNull { match ->
             val block = match.groupValues[1]
-            val linkValue = link.find(block)?.groupValues[1]?.trim().orEmpty()
-            val magnetUrl = magnetAttr.find(block)?.groupValues?.get(1)
+            val linkValue = unescapeXml(link.find(block)?.groupValues[1]?.trim().orEmpty())
+            val magnetUrl = magnetAttr.find(block)?.groupValues?.get(1)?.let(::unescapeXml)
             val hash = infoHash.find(block)?.groupValues?.get(1)?.lowercase(Locale.US)
                 ?: magnetHash(magnetUrl ?: linkValue)
             val playable = when {
@@ -354,7 +420,7 @@ object ScraperRepository {
             }
             ScrapedStream(
                 addon = "bitmagnet DHT",
-                title = title.find(block)?.groupValues?.get(1)?.trim() ?: "Torrent",
+                title = title.find(block)?.groupValues?.get(1)?.trim()?.let(::unescapeXml) ?: "Torrent",
                 url = playable,
                 isDebrid = false,
                 infoHash = hash,
@@ -367,16 +433,50 @@ object ScraperRepository {
      * The Options screen already stores the URL and key, so this connects a
      * pipeline that was previously dead settings.
      */
-    private suspend fun prowlarr(prefs: Prefs, query: String): List<ScrapedStream> = attempt {
-        if (prefs.prowlarrUrl.isBlank() || query.isBlank()) return@attempt emptyList()
+    private suspend fun prowlarr(
+        prefs: Prefs,
+        query: String,
+        mediaType: String,
+        season: Int? = null,
+        episode: Int? = null,
+    ): List<ScrapedStream> = source {
+        if (prefs.prowlarrUrl.isBlank() || query.isBlank()) return@source emptyList()
         val base = prefs.prowlarrUrl.trim().trimEnd('/').let {
             if (it.startsWith("http://", ignoreCase = true) || it.startsWith("https://", ignoreCase = true)) it else "http://$it"
         }
         val headers = if (prefs.prowlarrKey.isBlank()) emptyMap()
         else mapOf("X-Api-Key" to prefs.prowlarrKey)
-        val url = "$base/api/v1/search?query=${enc(query)}&type=search&limit=50"
+        val url = "$base/api/v1/search?${prowlarrQuery(query, mediaType, season, episode)}"
         parseProwlarr(JSONArray(Net.get(url, headers, TIMEOUT)))
-    }.getOrDefault(emptyList())
+    }
+
+    /**
+     * The query string for Prowlarr's search. The endpoint has no id parameter:
+     * an id travels as a `{ImdbId:tt...}` operator, and `type` selects the search
+     * that reads it (`movie` or `tvsearch`). A series also names its season and
+     * episode, which are operators of the same form (Prowlarr's
+     * `NzbDrone.Core/IndexerSearch/NewznabRequest.cs`).
+     */
+    internal fun prowlarrQuery(
+        query: String,
+        mediaType: String,
+        season: Int? = null,
+        episode: Int? = null,
+    ): String {
+        val id = SearchText.imdbId(query)
+        if (id == null) return "query=${enc(query)}&type=search&limit=50"
+        val series = mediaType == "series"
+        val terms = buildList {
+            add("{ImdbId:$id}")
+            if (series && season != null) add("{Season:$season}")
+            if (series && episode != null) add("{Episode:$episode}")
+        }.joinToString(" ")
+        return buildString {
+            append("query=").append(enc(terms))
+            append("&type=").append(if (series) "tvsearch" else "movie")
+            append("&limit=50")
+        }
+    }
 
     /** One Prowlarr release: torrents need a hash; usenet is not playable here. */
     internal fun parseProwlarr(arr: JSONArray): List<ScrapedStream> {
@@ -405,11 +505,11 @@ object ScraperRepository {
     }
 
     /** EZTV public API: TV by numeric IMDb id (without "tt" prefix), no key. */
-    private suspend fun eztv(imdbId: String): List<ScrapedStream> = attempt {
+    private suspend fun eztv(imdbId: String): List<ScrapedStream> = source {
         val digits = imdbId.removePrefix("tt").filter { it.isDigit() }
-        if (digits.isBlank()) return@attempt emptyList()
+        if (digits.isBlank()) return@source emptyList()
         val root = JSONObject(Net.getAny(FreeSources.withQuery(FreeSources.EZTV_MIRRORS, "imdb_id=$digits&limit=40"), timeoutMs = TIMEOUT))
-        val arr = root.optJSONArray("torrents") ?: return@attempt emptyList()
+        val arr = root.optJSONArray("torrents") ?: return@source emptyList()
         val out = ArrayList<ScrapedStream>()
         for (i in 0 until arr.length()) {
             val t = arr.optJSONObject(i) ?: continue
@@ -419,30 +519,30 @@ object ScraperRepository {
             out += ScrapedStream("EZTV", name, magnet(hash, name), false, infoHash = hash)
         }
         out
-    }.getOrDefault(emptyList())
+    }
 
     /** YTS public API: movies by IMDb id or title, no key. */
-    private suspend fun yts(query: String): List<ScrapedStream> = attempt {
+    private suspend fun yts(query: String): List<ScrapedStream> = source {
         val root = JSONObject(Net.getAny(FreeSources.withQuery(FreeSources.YTS_MIRRORS, "query_term=${enc(query)}&limit=10"), timeoutMs = TIMEOUT))
-        val movies = root.optJSONObject("data")?.optJSONArray("movies") ?: return@attempt emptyList()
+        val movies = root.optJSONObject("data")?.optJSONArray("movies") ?: return@source emptyList()
         val out = ArrayList<ScrapedStream>()
         for (m in 0 until movies.length()) {
             val movie = movies.optJSONObject(m) ?: continue
-            val title = movie.optString("title", "YTS release")
+            val title = movie.str("title").ifBlank { "YTS release" }
             val torrents = movie.optJSONArray("torrents") ?: continue
             for (t in 0 until torrents.length()) {
                 val torrent = torrents.optJSONObject(t) ?: continue
-                val hash = torrent.optString("hash")
+                val hash = torrent.str("hash")
                 if (hash.length != 40) continue
-                val name = "$title ${torrent.optString("quality", "")}".trim()
+                val name = "$title ${torrent.str("quality")}".trim()
                 out += ScrapedStream("YTS", name, magnet(hash, name), false, infoHash = hash)
             }
         }
         out
-    }.getOrDefault(emptyList())
+    }
 
     /** Public tracker RSS feeds: Nyaa, EZTV, Internet Archive, plus Torznab. */
-    private suspend fun rssFeed(feed: FreeSources.RssFeed, query: String): List<ScrapedStream> = attempt {
+    private suspend fun rssFeed(feed: FreeSources.RssFeed, query: String): List<ScrapedStream> = source {
         val q = if (feed.id == "archive-rss") "mediatype:movies AND $query" else query
         val url = feed.template.replace("{q}", enc(q))
         val parsed = parseRss(feed.name, Net.get(url, timeoutMs = TIMEOUT))
@@ -453,7 +553,7 @@ object ScraperRepository {
         } else {
             parsed
         }
-    }.getOrDefault(emptyList())
+    }
 
     internal fun parseRss(source: String, xml: String): List<ScrapedStream> {
         val itemRegex = Regex("""<item>(.*?)</item>""", RegexOption.DOT_MATCHES_ALL)
@@ -467,15 +567,22 @@ object ScraperRepository {
             val hash = hashRegex.find(block)?.groupValues?.get(1)?.lowercase(Locale.US)
             val link = linkRegex.find(block)?.groupValues?.get(1)?.trim()
             val magnetUrl = magnetRegex.find(block)?.value
+            // RSS <link> is almost always an HTML web page (Internet Archive, Nyaa, EZTV), never a
+            // direct video stream (M14). Only accept magnets, info hashes, or genuine media URLs.
+            val directVideo = link?.takeIf {
+                (it.startsWith("http://", ignoreCase = true) || it.startsWith("https://", ignoreCase = true)) &&
+                    !it.contains(".torrent", ignoreCase = true) &&
+                    isVideoFile(it.substringBefore('?'))
+            }
             val playable = magnetUrl
                 ?: hash?.let { magnet(it, title) }
-                ?: link?.takeIf { it.startsWith("http") && !it.contains(".torrent", true) }
+                ?: directVideo
                 ?: return@mapNotNull null
             ScrapedStream(
                 addon = source,
                 title = title,
                 url = playable,
-                isDebrid = playable.startsWith("http"),
+                isDebrid = directVideo != null && playable == directVideo,
                 infoHash = hash ?: magnetHash(playable),
             )
         }.toList()
@@ -523,11 +630,10 @@ private val DOLBY_VISION = Regex("""(?i)\b(dv|dovi|dolby.?vision)\b""")
 private val HDR = Regex("""(?i)\bhdr(10\+?|10plus)?\b""")
 private val SIZE_GB = Regex("""(?i)(\d+(?:\.\d+)?)\s*GB""")
 
-/** File size in bytes: the addon's field, else the "14.8 GB" size text in its title. */
+/** File size in bytes: the addon's field, else TiB/GiB/MiB/TB/GB/MB text in its title. */
 fun ScrapedStream.sizeGuess(): Long {
     if (sizeBytes > 0) return sizeBytes
-    val gb = SIZE_GB.find(title)?.groupValues?.get(1)?.toDoubleOrNull() ?: return 0L
-    return (gb * 1_073_741_824).toLong()
+    return StreamQualityUtils.parseSizeBytes(title)
 }
 
 /**

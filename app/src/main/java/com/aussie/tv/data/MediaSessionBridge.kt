@@ -48,6 +48,14 @@ object MediaSessionBridge {
     @Volatile
     private var minimizedRequest: PlayRequest? = null
 
+    @Volatile
+    private var minimizedListener: Player.Listener? = null
+
+    @Volatile
+    private var minimizedOnCleanup: ((PlayRequest, Long, Long, Boolean) -> Unit)? = null
+
+    private var lastMetaKey: String? = null
+
     private val _nowPlaying = MutableStateFlow<NowPlaying?>(null)
     val nowPlaying: StateFlow<NowPlaying?> = _nowPlaying
 
@@ -123,6 +131,9 @@ object MediaSessionBridge {
         val held = minimizedPlayer ?: return null
         val heldReq = minimizedRequest
         return if (heldReq != null && heldReq.url == request.url && heldReq.progressKey == request.progressKey) {
+            minimizedListener?.let { runCatching { held.removeListener(it) } }
+            minimizedListener = null
+            minimizedOnCleanup = null
             minimizedPlayer = null
             minimizedRequest = null
             held
@@ -133,14 +144,50 @@ object MediaSessionBridge {
     }
 
     /** Moves an active player into background mini-player mode without releasing it. */
-    fun parkMinimized(player: ExoPlayer, request: PlayRequest) {
-        if (minimizedPlayer != null && minimizedPlayer !== player) {
-            runCatching { minimizedPlayer?.release() }
+    fun parkMinimized(
+        player: ExoPlayer,
+        request: PlayRequest,
+        onCleanup: ((PlayRequest, Long, Long, Boolean) -> Unit)? = null,
+    ) {
+        if (Looper.myLooper() != Looper.getMainLooper()) {
+            main.post { parkMinimized(player, request, onCleanup) }
+            return
         }
+        if (minimizedPlayer != null && minimizedPlayer !== player) {
+            stopMinimized()
+        }
+        minimizedListener?.let { runCatching { player.removeListener(it) } }
+        val bgListener = object : Player.Listener {
+            override fun onPlaybackStateChanged(state: Int) {
+                refreshState(minimized = true)
+                if (state == Player.STATE_ENDED && minimizedPlayer === player) {
+                    val dur = runCatching { player.duration.takeIf { it > 0L } ?: 0L }.getOrDefault(0L)
+                    val cb = minimizedOnCleanup
+                    minimizedOnCleanup = null
+                    try {
+                        runCatching { cb?.invoke(request, dur, dur, true) }
+                    } finally {
+                        stopMinimized()
+                    }
+                }
+            }
+
+            override fun onIsPlayingChanged(isPlaying: Boolean) {
+                refreshState(minimized = true)
+            }
+
+            override fun onPlayerError(error: androidx.media3.common.PlaybackException) {
+                if (minimizedPlayer === player) stopMinimized()
+            }
+        }
+        player.addListener(bgListener)
+        minimizedListener = bgListener
+        minimizedOnCleanup = onCleanup
         minimizedPlayer = player
         minimizedRequest = request
         boundPlayer = player
         boundRequest = request
+        onNextCallback = null
         onStopCallback = { stopMinimized() }
         refreshState(minimized = true)
     }
@@ -148,10 +195,26 @@ object MediaSessionBridge {
     fun isParked(player: ExoPlayer?): Boolean = player != null && minimizedPlayer === player
 
     fun stopMinimized() {
+        if (Looper.myLooper() != Looper.getMainLooper()) {
+            main.post { stopMinimized() }
+            return
+        }
         val held = minimizedPlayer
+        val req = minimizedRequest
+        val cb = minimizedOnCleanup
+        val listener = minimizedListener
         minimizedPlayer = null
         minimizedRequest = null
+        minimizedOnCleanup = null
+        minimizedListener = null
         if (held != null) {
+            if (req != null && cb != null) {
+                val pos = runCatching { held.currentPosition.coerceAtLeast(0L) }.getOrDefault(0L)
+                val dur = runCatching { held.duration.takeIf { it > 0L } ?: 0L }.getOrDefault(0L)
+                val ended = runCatching { held.playbackState == Player.STATE_ENDED }.getOrDefault(false)
+                runCatching { cb(req, pos, dur, ended) }
+            }
+            listener?.let { runCatching { held.removeListener(it) } }
             if (boundPlayer === held) {
                 boundPlayer = null
                 boundRequest = null
@@ -159,6 +222,8 @@ object MediaSessionBridge {
             runCatching { held.release() }
         }
         if (boundPlayer == null) {
+            onNextCallback = null
+            onStopCallback = null
             clearSession()
         }
     }
@@ -195,6 +260,9 @@ object MediaSessionBridge {
 
     fun updateMetadata(request: PlayRequest, durationMs: Long) {
         val ms = session ?: return
+        val key = "${request.title}|${request.subtitle}|${request.artUrl}|${if (request.isLive) -1L else durationMs}"
+        if (key == lastMetaKey) return
+        lastMetaKey = key
         val meta = MediaMetadata.Builder()
             .putString(MediaMetadata.METADATA_KEY_TITLE, request.title)
             .putString(MediaMetadata.METADATA_KEY_DISPLAY_TITLE, request.title)
@@ -220,15 +288,19 @@ object MediaSessionBridge {
             _nowPlaying.value = null
             return
         }
-        val stateCode = when {
-            player.playbackState == Player.STATE_BUFFERING -> PlaybackState.STATE_BUFFERING
-            player.playbackState == Player.STATE_ENDED -> PlaybackState.STATE_STOPPED
-            player.isPlaying -> PlaybackState.STATE_PLAYING
-            else -> PlaybackState.STATE_PAUSED
-        }
-        val pos = player.currentPosition.coerceAtLeast(0L)
-        val dur = player.duration.takeIf { it > 0L } ?: 0L
-        val speed = if (player.isPlaying) player.playbackParameters.speed else 0f
+        val stateCode = runCatching {
+            when {
+                player.playbackState == Player.STATE_BUFFERING -> PlaybackState.STATE_BUFFERING
+                player.playbackState == Player.STATE_ENDED -> PlaybackState.STATE_STOPPED
+                player.isPlaying -> PlaybackState.STATE_PLAYING
+                else -> PlaybackState.STATE_PAUSED
+            }
+        }.getOrElse { return }
+        val pos = runCatching { player.currentPosition.coerceAtLeast(0L) }.getOrDefault(0L)
+        val dur = runCatching { player.duration.takeIf { it > 0L } ?: 0L }.getOrDefault(0L)
+        val playing = runCatching { player.isPlaying }.getOrDefault(false)
+        val buffering = runCatching { player.playbackState == Player.STATE_BUFFERING }.getOrDefault(false)
+        val speed = if (playing) runCatching { player.playbackParameters.speed }.getOrDefault(1f) else 0f
 
         session?.let { ms ->
             val pb = PlaybackState.Builder()
@@ -245,8 +317,8 @@ object MediaSessionBridge {
             subtitle = req.subtitle,
             artUrl = req.artUrl,
             isLive = req.isLive,
-            isPlaying = player.isPlaying,
-            isBuffering = player.playbackState == Player.STATE_BUFFERING,
+            isPlaying = playing,
+            isBuffering = buffering,
             positionMs = pos,
             durationMs = dur,
             minimized = minimized,
@@ -256,7 +328,7 @@ object MediaSessionBridge {
     fun togglePlayPause() {
         main.post {
             boundPlayer?.let { p ->
-                p.playWhenReady = !p.playWhenReady
+                runCatching { p.playWhenReady = !p.playWhenReady }
                 refreshState()
             }
         }
@@ -267,14 +339,17 @@ object MediaSessionBridge {
             val player = boundPlayer ?: return@post
             val req = boundRequest ?: return@post
             if (req.isLive) return@post
-            val dur = player.duration.takeIf { it > 0L } ?: Long.MAX_VALUE
-            val target = (player.currentPosition + deltaMs).coerceIn(0L, dur)
-            player.seekTo(target)
+            runCatching {
+                val dur = player.duration.takeIf { it > 0L } ?: Long.MAX_VALUE
+                val target = (player.currentPosition + deltaMs).coerceIn(0L, dur)
+                player.seekTo(target)
+            }
             refreshState()
         }
     }
 
     private fun clearSession() {
+        lastMetaKey = null
         _nowPlaying.value = null
         session?.let { ms ->
             val stopped = PlaybackState.Builder()

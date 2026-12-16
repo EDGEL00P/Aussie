@@ -6,6 +6,8 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
@@ -22,11 +24,67 @@ object DebridRepository {
     private const val PM = "https://www.premiumize.me/api"
     private const val TB = "https://api.torbox.app/v1/api"
 
+    // ------------------------------------------- Real-Debrid device-flow session
+    // With a paired OAuth sign-in the access token lives in Prefs.rdKey and is
+    // swapped here when it nears expiry. A pasted private API token has no
+    // refresh token and passes straight through, so both setups share one path.
+    @Volatile private var rdSave: (suspend (RdTokens) -> Unit)? = null
+    @Volatile private var rdSwapped: RdTokens? = null
+    @Volatile private var rdSwappedAt: Long = 0L
+    @Volatile private var rdSwappedFor: String? = null
+    private val rdSession = Mutex()
+
+    /** Called once by the UI with the settings store's writer, like TraktSession.install. */
+    fun installRdSave(save: suspend (RdTokens) -> Unit) {
+        rdSave = save
+    }
+
+    /** Drops any in-memory swapped token (sign-out / account change). */
+    fun clearRdSession() {
+        rdSwapped = null
+        rdSwappedAt = 0L
+        rdSwappedFor = null
+    }
+
+    /** The Real-Debrid bearer token for [prefs]: pasted key as-is, else a fresh access token. */
+    private suspend fun rdToken(prefs: Prefs): String {
+        if (prefs.rdRefreshToken.isBlank()) {
+            clearRdSession()
+            return prefs.rdKey
+        }
+        val ageMs = System.currentTimeMillis() - prefs.rdTokenAt
+        if (prefs.rdKey.isNotBlank() && ageMs < prefs.rdTokenIn * 1000L - RD_TOKEN_SLACK_MS) {
+            return prefs.rdKey
+        }
+        return rdSession.withLock {
+            val swapped = rdSwapped
+            val swappedAgeMs = System.currentTimeMillis() - rdSwappedAt
+            val swappedMatches = rdSwappedFor == prefs.rdRefreshToken
+            if (swapped != null && swappedMatches && swappedAgeMs < swapped.expiresInSeconds * 1000L - RD_TOKEN_SLACK_MS) {
+                return@withLock swapped.access
+            }
+            if (prefs.rdClientId.isBlank() || prefs.rdClientSecret.isBlank()) {
+                throw IllegalStateException("Real-Debrid sign-in is incomplete. Pair again in Options.")
+            }
+            val refreshToken = swapped?.takeIf { swappedMatches }?.refresh?.takeIf { it.isNotBlank() } ?: prefs.rdRefreshToken
+            val tokens = RdAuth.refresh(refreshToken, RdCredentials(prefs.rdClientId, prefs.rdClientSecret))
+                ?: throw IllegalStateException("Real-Debrid sign-in expired. Pair Real-Debrid again in Options.")
+            rdSwapped = tokens
+            rdSwappedAt = System.currentTimeMillis()
+            rdSwappedFor = prefs.rdRefreshToken
+            rdSave?.invoke(tokens)
+            tokens.access
+        }
+    }
+
     suspend fun library(prefs: Prefs): List<DebridItem> = withContext(Dispatchers.IO) {
         val items = ArrayList<DebridItem>()
         val errors = ArrayList<String>()
         if (prefs.rdKey.isNotBlank()) {
-            attempt { rdList(prefs.rdKey) }
+            // The token refresh sits inside the attempt on purpose: a dead pairing or
+            // a failed refresh degrades this provider's row, it must not abort the
+            // whole listing before TorBox and Premiumize get their turn.
+            attempt { rdList(rdToken(prefs)) }
                 .onSuccess { items.addAll(it) }
                 .onFailure { errors.add("Real-Debrid: " + (it.message ?: "failed")) }
         }
@@ -46,7 +104,7 @@ object DebridRepository {
 
     suspend fun files(prefs: Prefs, item: DebridItem): List<DebridFile> = withContext(Dispatchers.IO) {
         when {
-            item.provider == "rd" -> rdFiles(prefs.rdKey, item.key.removePrefix("rd:"))
+            item.provider == "rd" -> rdFiles(rdToken(prefs), item.key.removePrefix("rd:"))
             item.provider == "tb" -> tbFiles(prefs.tbKey, item.key.removePrefix("tb:"), item)
             // Premiumize folders were listed with their files; a loose file is its own item.
             item.provider == "pm" -> item.files
@@ -59,12 +117,13 @@ object DebridRepository {
             when {
                 item.provider == "rd" -> {
                     val id = item.key.removePrefix("rd:")
-                    val info = rdInfo(prefs.rdKey, id)
+                    val rdKey = rdToken(prefs)
+                    val info = rdInfo(rdKey, id)
                     val link = linkFor(info, file.id)
                     if (link.isBlank()) {
                         throw IllegalStateException("This link isn't ready yet. Try again shortly.")
                     }
-                    val direct = rdUnrestrict(prefs.rdKey, link)
+                    val direct = rdUnrestrict(rdKey, link)
                     PlayRequest(
                         title = item.title.removeSuffix(file.name).trim().ifBlank { file.name },
                         subtitle = "REAL-DEBRID - ${bytesLabel(file.bytes)}",
@@ -111,54 +170,56 @@ object DebridRepository {
         fileIdx: Int? = null,
         filename: String? = null,
         infoHash: String? = null,
+        deleteUncached: Boolean = false,
     ): PlayRequest = withContext(Dispatchers.IO) {
-        val provider = when {
-            prefs.rdKey.isNotBlank() -> "rd"
-            prefs.tbKey.isNotBlank() -> "tb"
-            prefs.pmKey.isNotBlank() -> "pm"
-            else -> throw IllegalStateException(
-                "Add a Real-Debrid, TorBox or Premiumize key in Options to play this source."
-            )
-        }
-        // TorBox can say whether a hash is cached before anything is added.
-        // Unknown answers (no key, network, 429) do not block playback.
-        if (provider == "tb") {
+        val provider = activeProvider(prefs) ?: throw IllegalStateException(
+            "Add a Real-Debrid, TorBox or Premiumize key in Options to play this source."
+        )
+        val rdKey = if (provider == "rd") rdToken(prefs) else ""
+        // TorBox and Premiumize can report cache state before touching the account.
+        if (provider == "tb" || provider == "pm") {
             normalizeHash(infoHash)?.let { hash ->
                 val cached = cachedHashes(prefs, listOf(hash))
                 if (cached != null && hash !in cached) {
-                    throw IllegalStateException(
-                        "This release isn't cached on TorBox. Choose another source."
+                    val label = if (provider == "pm") "Premiumize" else "TorBox"
+                    throw NotCachedException(
+                        "This release isn't cached on $label. Choose another source."
                     )
                 }
             }
         }
-        // Reuse an already-downloaded Real-Debrid or TorBox torrent with the same hash so
+        // Reuse an already-present Real-Debrid or TorBox torrent with the same hash so
         // we never duplicate or delete the viewer's own existing library item (H6).
         val wantedHash = normalizeHash(infoHash) ?: normalizeHash(ScraperRepository.magnetHash(magnet))
-        val existingId = when {
-            provider == "rd" && wantedHash != null ->
-                attempt { findExistingRdTorrent(prefs.rdKey, wantedHash) }.getOrNull()
-            provider == "tb" && wantedHash != null ->
-                attempt { findExistingTbTorrent(prefs.tbKey, wantedHash) }.getOrNull()
-            else -> null
+        // B1: "absent" and "could not check" are not the same. A 429 or timeout on the library
+        // lookup must not mark the viewer's own torrent as absent, because addMagnet is idempotent
+        // on Real-Debrid and would hand back the existing id for us to delete on a later failure.
+        // No hash means there is nothing to look for, which is also an unknown answer.
+        val library = when {
+            wantedHash == null -> LibraryCheck.Unknown
+            provider == "rd" -> checkLibrary { findExistingRdTorrent(rdKey, wantedHash) }
+            provider == "tb" -> checkLibrary { findExistingTbTorrent(prefs.tbKey, wantedHash) }
+            else -> LibraryCheck.Unknown
         }
         // Premiumize opens a transfer of its own and removes it itself when that fails.
-        val createdNew = provider != "pm" && existingId == null
-        val id = when (provider) {
-            "rd" -> existingId ?: addMagnetId(prefs, magnet, provider)
-            "tb" -> existingId ?: addMagnetId(prefs, magnet, provider)
-            else -> ""
+        val id = when {
+            provider == "pm" -> ""
+            library is LibraryCheck.Present -> library.id
+            else -> addMagnetId(prefs, magnet, provider, rdKey)
         }
+        // Delete only a torrent this call created and the lookup proved absent: a spare library
+        // item is cheap, the viewer's own torrent is not.
+        val createdNew = library == LibraryCheck.Absent
         val resolved = try {
             when (provider) {
-                "rd" -> rdResolve(prefs.rdKey, id, season, episode, fileIdx, filename)
-                "pm" -> pmResolve(prefs.pmKey, magnet, season, episode, fileIdx, filename)
+                "rd" -> rdResolve(rdKey, id, season, episode, fileIdx, filename)
+                "pm" -> pmResolve(prefs.pmKey, magnet, season, episode, fileIdx, filename, deleteUncached)
                 else -> tbResolve(prefs.tbKey, id, season, episode, fileIdx, filename)
             }
         } catch (error: Throwable) {
-            // Only delete a torrent we just created; never delete an existing user
-            // library item or an uncached torrent that is downloading.
-            if (createdNew && error !is NotCachedException) {
+            // Only delete a torrent we just created. During automated failover (deleteUncached=true),
+            // also remove newly created uncached torrents so one click never leaks up to 10 downloads (M15).
+            if (createdNew && (deleteUncached || error !is NotCachedException)) {
                 withContext(NonCancellable) {
                     attempt { deleteTorrent(prefs, provider, id) }
                 }
@@ -177,15 +238,24 @@ object DebridRepository {
         )
     }
 
-    private suspend fun addMagnetId(prefs: Prefs, magnet: String, provider: String): String = when (provider) {
+    /** The provider resolveMagnet() will use first for [prefs]. */
+    fun activeProvider(prefs: Prefs): String? = when {
+        prefs.rdKey.isNotBlank() -> "rd"
+        prefs.tbKey.isNotBlank() -> "tb"
+        prefs.pmKey.isNotBlank() -> "pm"
+        else -> null
+    }
+
+    private suspend fun addMagnetId(prefs: Prefs, magnet: String, provider: String, rdKey: String): String = when (provider) {
         "rd" -> {
             val json = Net.postForm(
                 "$RD/torrents/addMagnet",
                 mapOf("magnet" to magnet),
-                rdHeaders(prefs.rdKey),
+                rdHeaders(rdKey),
             )
             val id = JSONObject(json).str("id")
             if (id.isBlank()) throw IllegalStateException("Real-Debrid didn't accept the magnet link")
+            rdExistingCache = null
             id
         }
         "tb" -> {
@@ -208,6 +278,7 @@ object DebridRepository {
             val data = root?.optJSONObject("data") ?: root
             val id = data?.str("torrent_id").orEmpty().ifBlank { root?.strOrNull("torrent_id").orEmpty() }
             if (id.isBlank()) throw IllegalStateException("TorBox didn't accept this torrent.")
+            tbExistingCache = null
             id
         }
         else -> throw IllegalStateException("Choose a debrid provider")
@@ -230,34 +301,10 @@ object DebridRepository {
         filename: String?,
     ): PlayRequest {
         var info = rdInfo(key, id)
-        var waits = 0
-        // Magnet conversion has to finish before the file list exists.
-        while (waits++ < 5 && info.str("status") == "magnet_conversion") {
-            delay(1_500)
-            info = rdInfo(key, id)
-        }
-
-        if (info.str("status") == "waiting_files_selection") {
-            val pack = rdPack(info)
-            if (pack.isEmpty()) throw IllegalStateException("Real-Debrid is still preparing this release.")
-            val wanted = pickPackFile(pack, season, episode, fileIdx, filename)
-            val videos = pack.filter { isVideoFile(it.file.name) && !isSampleFile(it.file.name) }
-            val selection = if (season != null && episode != null) {
-                videos
-            } else {
-                listOfNotNull(wanted).ifEmpty { videos }
-            }
-            if (selection.isEmpty()) throw IllegalStateException("No video files in this release.")
-            Net.postForm(
-                "$RD/torrents/selectFiles/$id",
-                mapOf("files" to selection.joinToString(",") { it.file.id }),
-                rdHeaders(key),
-            )
-            // Refresh immediately: cached torrents switch to "downloaded" right away, avoiding a 3s delay.
-            info = rdInfo(key, id)
-        }
-
+        var filesSelected = false
         var ticks = 0
+        // Unified state machine: handles magnet_conversion -> waiting_files_selection -> downloaded
+        // even when magnet_conversion takes longer than a few seconds.
         while (true) {
             val status = info.str("status")
             val links = info.optJSONArray("links")?.length() ?: 0
@@ -266,8 +313,26 @@ object DebridRepository {
                 throw IllegalStateException("Real-Debrid can't play this release. Choose another source.")
             }
             if (status in RD_NOT_CACHED) throw notCached("Real-Debrid")
-            if (ticks++ >= 5) throw IllegalStateException("Real-Debrid is still preparing this release. Try again shortly.")
-            delay(3_000)
+            if (status == "waiting_files_selection" && !filesSelected) {
+                filesSelected = true
+                val pack = rdPack(info)
+                if (pack.isEmpty()) throw IllegalStateException("Real-Debrid is still preparing this release.")
+                val wanted = pickPackFile(pack, season, episode, fileIdx, filename)
+                // Select only the matched file: selecting every episode in a pack would start
+                // downloads for all of them on the viewer's RD account to play one episode.
+                val selection = listOfNotNull(wanted)
+                if (selection.isEmpty()) throw IllegalStateException("No video files in this release.")
+                Net.postForm(
+                    "$RD/torrents/selectFiles/$id",
+                    mapOf("files" to selection.joinToString(",") { it.file.id }),
+                    rdHeaders(key),
+                )
+                // Refresh immediately: cached torrents switch to "downloaded" right away, avoiding a 3s delay.
+                info = rdInfo(key, id)
+                continue
+            }
+            if (ticks++ >= 10) throw IllegalStateException("Real-Debrid is still preparing this release. Try again shortly.")
+            delay(if (status == "magnet_conversion") 1_500 else 3_000)
             info = rdInfo(key, id)
         }
 
@@ -324,22 +389,50 @@ object DebridRepository {
     )
 
     /**
-     * TorBox cache truth before any add: one `checkcached` call per batch of
-     * hashes. Real-Debrid has no public cache endpoint, so it returns none.
+     * Cache truth for the active debrid provider before any add.
+     * Real-Debrid has no public cache endpoint, so when RD is active we do not stamp
+     * TorBox cache results onto streams RD will resolve (prevents false CACHED badges).
      */
     suspend fun cachedHashes(prefs: Prefs, hashes: List<String>): Set<String>? =
         withContext(Dispatchers.IO) {
             val wanted = hashes.mapNotNull { normalizeHash(it) }.distinct()
             if (wanted.isEmpty()) return@withContext null
-            // Each provider answers for its own cache; the first one that can check does.
-            when {
-                prefs.tbKey.isNotBlank() -> attempt { tbCached(prefs.tbKey, wanted) }.getOrNull()
-                prefs.pmKey.isNotBlank() -> attempt { pmCached(prefs.pmKey, wanted) }.getOrNull()
+            // One probe per search, however many chunks the provider needs: a
+            // long list must not hold a search open.
+            when (activeProvider(prefs)) {
+                "tb" -> attempt {
+                    kotlinx.coroutines.withTimeoutOrNull(CACHE_CHECK_DEADLINE_MS) { tbCached(prefs.tbKey, wanted) }
+                }.getOrNull()
+                "pm" -> attempt {
+                    kotlinx.coroutines.withTimeoutOrNull(CACHE_CHECK_DEADLINE_MS) { pmCached(prefs.pmKey, wanted) }
+                }.getOrNull()
                 else -> null
             }
         }
 
-    private data class ExistingCache(val keyHash: Int, val atMs: Long, val byHash: Map<String, String>)
+    private const val CACHE_CHECK_DEADLINE_MS = 20_000L
+
+    /**
+     * The answer to "is this torrent already in the viewer's library?" (B1). [Absent] is the only
+     * answer that lets [resolveMagnet] delete a torrent it added; [Unknown] never does.
+     */
+    private sealed interface LibraryCheck {
+        /** The library holds it, under this id. */
+        data class Present(val id: String) : LibraryCheck
+        /** The library was read and does not hold it. */
+        object Absent : LibraryCheck
+        /** The library could not be read, or there was no hash to look for. */
+        object Unknown : LibraryCheck
+    }
+
+    /** Runs a library lookup and keeps "the call failed" apart from "the torrent is absent". */
+    private suspend fun checkLibrary(find: suspend () -> String?): LibraryCheck =
+        attempt { find() }.fold(
+            onSuccess = { id -> if (id != null) LibraryCheck.Present(id) else LibraryCheck.Absent },
+            onFailure = { LibraryCheck.Unknown },
+        )
+
+    private data class ExistingCache(val keyHash: Int, val atMs: Long, val byHash: Map<String, String>, val complete: Boolean = true)
     @Volatile private var rdExistingCache: ExistingCache? = null
     @Volatile private var tbExistingCache: ExistingCache? = null
     private const val EXISTING_TTL_MS = 20_000L
@@ -348,21 +441,46 @@ object DebridRepository {
         val now = System.currentTimeMillis()
         val snap = rdExistingCache
         if (snap != null && snap.keyHash == key.hashCode() && now - snap.atMs < EXISTING_TTL_MS) {
+            // An incomplete walk must not answer "absent" (B1/H6): the wanted torrent can
+            // sit beyond the page cap. Fail so the caller records Unknown, never Absent.
+            if (!snap.complete) throw IllegalStateException("Real-Debrid library page cap reached")
             return snap.byHash[hash.lowercase()]
         }
-        // Real-Debrid allows up to 5000; a short list would miss an older download.
-        val json = Net.get("$RD/torrents?limit=500", rdHeaders(key))
-        val array = JSONArray(json)
-        val map = HashMap<String, String>(array.length())
-        for (i in 0 until array.length()) {
-            val obj = array.optJSONObject(i) ?: continue
-            if (obj.str("status") == "downloaded") {
+        val map = HashMap<String, String>()
+        var offset = 0
+        var complete = false
+        // Walk the pages like rdList: a big library must not be silently cut at
+        // the newest page, or H6 would let addMagnet hand back the viewer's own
+        // torrent id for us to delete. Past the page cap the walk stays
+        // incomplete and the lookup reports Unknown, never Absent.
+        while (true) {
+            // Real-Debrid returns HTTP 204 with an empty body for an empty account or past the last page.
+            val json = Net.get("$RD/torrents?limit=$RD_PAGE&offset=$offset", rdHeaders(key)).trim()
+            if (json.isEmpty()) {
+                complete = true
+                break
+            }
+            val array = JSONArray(json)
+            for (i in 0 until array.length()) {
+                val obj = array.optJSONObject(i) ?: continue
                 val h = obj.strOrNull("hash")?.lowercase() ?: continue
                 val id = obj.strOrNull("id") ?: continue
-                map.putIfAbsent(h, id)
+                // Prefer downloaded torrents, but also record any existing user torrent so H6 never deletes it.
+                if (obj.str("status") == "downloaded") {
+                    map[h] = id
+                } else {
+                    map.putIfAbsent(h, id)
+                }
             }
+            offset += RD_PAGE
+            if (array.length() < RD_PAGE) {
+                complete = true
+                break
+            }
+            if (offset >= RD_PAGE * RD_MAX_PAGES) break
         }
-        rdExistingCache = ExistingCache(key.hashCode(), System.currentTimeMillis(), map)
+        rdExistingCache = ExistingCache(key.hashCode(), System.currentTimeMillis(), map, complete)
+        if (!complete) throw IllegalStateException("Real-Debrid library page cap reached")
         return map[hash.lowercase()]
     }
 
@@ -383,6 +501,7 @@ object DebridRepository {
         val array = when (data) {
             is JSONArray -> data
             is JSONObject -> JSONArray().put(data)
+            null -> JSONArray()
             else -> JSONArray()
         }
         val map = HashMap<String, String>(array.length())
@@ -399,7 +518,7 @@ object DebridRepository {
     private suspend fun deleteTorrent(prefs: Prefs, provider: String, id: String) {
         when (provider) {
             "rd" -> {
-                Net.request("DELETE", "$RD/torrents/delete/$id", rdHeaders(prefs.rdKey))
+                Net.request("DELETE", "$RD/torrents/delete/$id", rdHeaders(rdToken(prefs)))
                 rdExistingCache = null
             }
             "tb" -> {
@@ -492,6 +611,7 @@ object DebridRepository {
         return when (val data = root.opt("data")) {
             is JSONObject -> data
             is JSONArray -> data.optJSONObject(0) ?: JSONObject()
+            null -> JSONObject()
             else -> JSONObject()
         }
     }
@@ -503,15 +623,19 @@ object DebridRepository {
     suspend fun accountLabel(prefs: Prefs): String = withContext(Dispatchers.IO) {
         val parts = ArrayList<String>()
         if (prefs.rdKey.isNotBlank()) {
-            val json = attempt { Net.get("$RD/user", rdHeaders(prefs.rdKey)) }.getOrNull()
+            val json = attempt { Net.get("$RD/user", rdHeaders(rdToken(prefs))) }.getOrNull()
             val user = json?.let { runCatching { JSONObject(it).str("username") }.getOrNull() }.orEmpty()
             parts.add(if (user.isBlank()) "Real-Debrid: key not accepted" else "Real-Debrid: $user")
         }
         if (prefs.tbKey.isNotBlank()) {
-            parts.add("TorBox: key saved")
+            val json = attempt { Net.get("$TB/user/me", tbHeaders(prefs.tbKey.trim()), 15_000) }.getOrNull()
+            val ok = json?.let { runCatching { JSONObject(it).optBoolean("success", false) }.getOrDefault(false) } == true
+            parts.add(if (ok) "TorBox: connected" else "TorBox: key not accepted")
         }
         if (prefs.pmKey.isNotBlank()) {
-            parts.add("Premiumize: key saved")
+            val json = attempt { Net.get("$PM/account/info", pmHeaders(prefs.pmKey.trim()), 15_000) }.getOrNull()
+            val ok = json?.let { runCatching { JSONObject(it).str("status") == "success" }.getOrDefault(false) } == true
+            parts.add(if (ok) "Premiumize: connected" else "Premiumize: key not accepted")
         }
         parts.joinToString("   ")
     }
@@ -521,8 +645,36 @@ object DebridRepository {
     private fun rdHeaders(key: String) = mapOf("Authorization" to "Bearer $key")
 
     private suspend fun rdList(key: String): List<DebridItem> {
-        val json = Net.get("$RD/torrents?limit=200", rdHeaders(key))
-        val array = JSONArray(json)
+        // Real-Debrid allows 5000 per account and pages at `limit`; walk the pages
+        // so a big library isn't silently cut at the newest 200. The page cap also
+        // bounds the walk under the 250-requests-per-minute API limit.
+        val result = ArrayList<DebridItem>()
+        var offset = 0
+        while (true) {
+            val json = Net.get("$RD/torrents?limit=$RD_PAGE&offset=$offset", rdHeaders(key)).trim()
+            // Real-Debrid returns HTTP 204 with an empty body when the account has zero torrents.
+            if (json.isEmpty()) break
+            result.addAll(rdParsePage(json))
+            offset += RD_PAGE
+            if (!rdHasNextPage(json, offset)) break
+        }
+        return result
+    }
+
+    // Internal so DebridFlowTest can build page-edge fixtures against the real limits.
+    internal const val RD_PAGE = 500
+    internal const val RD_MAX_PAGES = 10
+
+    /** Refresh five minutes before the access token's reported expiry. */
+    private const val RD_TOKEN_SLACK_MS = 300_000L
+
+    internal fun rdHasNextPage(pageJson: String, nextOffset: Int): Boolean {
+        val count = runCatching { JSONArray(pageJson).length() }.getOrDefault(0)
+        return count >= RD_PAGE && nextOffset < RD_PAGE * RD_MAX_PAGES
+    }
+
+    internal fun rdParsePage(pageJson: String): List<DebridItem> {
+        val array = JSONArray(pageJson)
         val result = ArrayList<DebridItem>(array.length())
         for (i in 0 until array.length()) {
             val obj = array.optJSONObject(i) ?: continue
@@ -641,7 +793,7 @@ object DebridRepository {
             if (playable.any { EPISODE_MARK.containsMatchIn(it.file.name.substringAfterLast('/')) }) return null
         }
 
-        fileIdx?.let { index -> pack.getOrNull(index)?.takeIf { it in playable }?.let { return it } }
+        fileIdx?.let { index -> pack.firstOrNull { it.index == index }?.takeIf { it in playable }?.let { return it } }
 
         return playable.maxByOrNull { it.file.bytes }
     }
@@ -778,10 +930,13 @@ object DebridRepository {
     private fun pmHeaders(key: String) = mapOf("Authorization" to "Bearer $key")
 
     /** Premiumize answers errors with HTTP 200 too, so the envelope is what tells. */
-    private fun pmJson(text: String, what: String): JSONObject {
+    internal fun pmJson(text: String, what: String): JSONObject {
         val root = runCatching { JSONObject(text) }.getOrNull()
             ?: throw IllegalStateException("Premiumize didn't answer $what.")
-        if (root.str("status") == "success") return root
+        val status = root.str("status")
+        if (status == "success") return root
+        // /api/item/details returns the item object directly without a "status" envelope on success.
+        if (status.isBlank() && (root.str("id").isNotBlank() || root.str("link").isNotBlank())) return root
         val message = root.str("message")
         val code = root.str("code")
         throw when (code) {
@@ -816,17 +971,15 @@ object DebridRepository {
         return out
     }
 
-    /** Links for a torrent Premiumize already has, straight from its cache: nothing is saved to the cloud. */
+    /**
+     * Links for a torrent Premiumize already has, straight from its cache: nothing is saved to the
+     * cloud. A plain miss (success envelope, nothing playable) comes back empty so the caller can
+     * fall through to a cloud transfer; a real failure — a rejected key above all — now throws
+     * with its own message instead of posing as "not cached".
+     */
     private suspend fun pmDirect(key: String, magnet: String): List<PmEntry> {
-        val text = try {
-            Net.postForm("$PM/transfer/directdl", mapOf("src" to magnet), pmHeaders(key))
-        } catch (cancel: kotlinx.coroutines.CancellationException) {
-            throw cancel
-        } catch (e: Exception) {
-            return emptyList()
-        }
-        val root = runCatching { JSONObject(text) }.getOrNull() ?: return emptyList()
-        if (root.str("status") != "success") return emptyList()
+        val text = Net.postForm("$PM/transfer/directdl", mapOf("src" to magnet), pmHeaders(key))
+        val root = pmJson(text, "the cached check")
         return pmEntries(root.optJSONArray("content"))
     }
 
@@ -851,7 +1004,7 @@ object DebridRepository {
      * and read its files. What this creates is removed when it fails; a download
      * still running is left alone, as with the other providers.
      */
-    private suspend fun pmThroughCloud(key: String, magnet: String): List<PmEntry> {
+    private suspend fun pmThroughCloud(key: String, magnet: String, deleteUncached: Boolean = false): List<PmEntry> {
         val created = pmJson(
             Net.postForm("$PM/transfer/create", mapOf("src" to magnet), pmHeaders(key)),
             "the transfer",
@@ -867,9 +1020,10 @@ object DebridRepository {
                 val state = transfer?.str("status").orEmpty()
                 if (state == "finished" || state == "seeding") break
                 // error is today's word for it; waiting, banned, deleted and timeout are older ones.
-                if (state.isEmpty() || state in PM_FAILED) {
+                if (state in PM_FAILED) {
                     throw IllegalStateException("Premiumize can't play this release. Choose another source.")
                 }
+                // A just-created transfer can be missing from the next list: wait for it.
                 if (ticks++ >= 5) throw notCached("Premiumize")
                 delay(3_000)
             }
@@ -885,8 +1039,7 @@ object DebridRepository {
             if (files.isEmpty()) throw IllegalStateException("No video files in this release.")
             return files
         } catch (error: Throwable) {
-            // Only the transfer made here is removed, and never while it is still downloading.
-            if (error !is NotCachedException) {
+            if (deleteUncached || error !is NotCachedException) {
                 withContext(NonCancellable) {
                     attempt { Net.postForm("$PM/transfer/delete", mapOf("id" to id), pmHeaders(key)) }
                 }
@@ -903,9 +1056,11 @@ object DebridRepository {
         episode: Int?,
         fileIdx: Int?,
         filename: String?,
+        deleteUncached: Boolean = false,
     ): PlayRequest {
-        val entries = pmDirect(key, magnet).ifEmpty { pmThroughCloud(key, magnet) }
-        val picked = pickPackFile(entries.mapIndexed { i, entry -> PackFile(i, entry.file) }, season, episode, fileIdx, filename)
+        val entries = pmDirect(key, magnet).ifEmpty { pmThroughCloud(key, magnet, deleteUncached) }
+        // pmEntries filters non-video files so its list indices don't match torrent-wide fileIdx.
+        val picked = pickPackFile(entries.mapIndexed { i, entry -> PackFile(i, entry.file) }, season, episode, null, filename)
             ?: throw IllegalStateException("This release doesn't have that episode.")
         val entry = entries[picked.index]
         return PlayRequest(

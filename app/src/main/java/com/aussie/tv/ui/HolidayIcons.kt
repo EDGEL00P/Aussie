@@ -11,9 +11,9 @@ import androidx.compose.ui.unit.dp
 import com.aussie.tv.R
 
 /**
- * One full-colour icon per holiday, shared by the On Demand holiday rows and the
- * holiday theme chips. Art is Microsoft Fluent Emoji 3D (MIT licence); the Anzac
- * poppy is an original vector drawn to match.
+ * One full-colour icon per holiday, used by the On Demand holiday rows. Art is
+ * Microsoft Fluent Emoji 3D (MIT licence); the Anzac poppy is an original
+ * vector drawn to match.
  */
 object HolidayIcons {
 

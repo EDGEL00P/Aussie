@@ -59,11 +59,18 @@ object TubeSubs {
             })
         }
         prefs(context).edit().putString(KEY_SUBS, array.toString()).apply()
-        invalidate()
+        invalidateCache()
     }
 
+    /**
+     * Serialises read-modify-write on the followed list. Two taps that arrive
+     * together used to read the same list, and the second write dropped the
+     * first: the button and the list could end up disagreeing.
+     */
+    private val writeLock = Any()
+
     /** Subscribes, or unsubscribes if already followed. Returns true when now followed. */
-    fun toggle(context: Context, sub: TubeSub): Boolean {
+    fun toggle(context: Context, sub: TubeSub): Boolean = synchronized(writeLock) {
         val current = all(context)
         val now = if (current.any { it.id == sub.id }) {
             current.filterNot { it.id == sub.id }
@@ -71,12 +78,7 @@ object TubeSubs {
             listOf(sub) + current
         }
         save(context, now)
-        return now.any { it.id == sub.id }
-    }
-
-    /** Replaces the whole list, e.g. after a Takeout import or account sync. */
-    fun replaceAll(context: Context, subs: List<TubeSub>) {
-        save(context, subs.distinctBy { it.id })
+        now.any { it.id == sub.id }
     }
 
     // ---- The feed ----
@@ -85,12 +87,13 @@ object TubeSubs {
 
     @Volatile private var feedCache: FeedCache? = null
 
-    private fun invalidate() { feedCache = null }
+    fun invalidateCache() { feedCache = null }
 
     suspend fun feed(context: Context, force: Boolean = false): List<YouTubeVideo> = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
         val subs = all(context)
         val signedIn = TubeSession.signedIn(context)
-        val key = subs.joinToString(",") { it.id } + "|signed=" + signedIn
+        val gen = TubeSession.currentGeneration()
+        val key = subs.joinToString(",") { it.id } + "|signed=" + signedIn + "|gen=" + gen
         val now = System.currentTimeMillis()
         if (subs.isEmpty() && !signedIn) {
             feedCache = FeedCache(key, now, emptyList())
@@ -103,11 +106,12 @@ object TubeSubs {
 
         // Signed-in: prefer InnerTube subscriptions feed for richer metadata, then
         // merge with RSS (no-auth fallback) so local-only follows still appear.
-        val inner = if (signedIn) {
-            attempt { TubeAccount.subscriptionVideos(context) }.getOrNull().orEmpty()
-        } else emptyList()
+        val innerResult = if (signedIn) {
+            attempt { TubeAccount.subscriptionVideos(context) }
+        } else null
+        val inner = innerResult?.getOrNull().orEmpty()
 
-        val rssLists = if (subs.isEmpty()) emptyList() else {
+        val rssResults = if (subs.isEmpty()) emptyList() else {
             val gate = Semaphore(6)
             coroutineScope {
                 subs.map { sub ->
@@ -115,16 +119,23 @@ object TubeSubs {
                         gate.withPermit {
                             attempt {
                                 parseFeed(Net.get("https://www.youtube.com/feeds/videos.xml?channel_id=${sub.id}"))
-                            }.getOrDefault(emptyList())
+                            }
                         }
                     }
                 }.awaitAll()
             }
         }
-        val rss = merge(rssLists)
+        val rss = merge(rssResults.mapNotNull { it.getOrNull() })
         val merged = (inner + rss)
             .distinctBy { it.videoId }
             .take(FEED_CAP)
+        // Every source failed: say so. An empty list means "no videos", and
+        // showing that for an outage is a lie.
+        if (merged.isEmpty()) {
+            val failure = innerResult?.exceptionOrNull()
+                ?: rssResults.firstNotNullOfOrNull { it.exceptionOrNull() }
+            if (failure != null) throw failure
+        }
         feedCache = FeedCache(key, System.currentTimeMillis(), merged)
         merged
     }

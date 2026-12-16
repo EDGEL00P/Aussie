@@ -149,12 +149,13 @@ object AppShelfCodec {
                 }
             }
             val folders = ArrayList<AppFolder>()
+            val seenFolderIds = HashSet<String>()
             root.optJSONArray("folders")?.let { arr ->
                 for (i in 0 until arr.length()) {
                     val obj = arr.optJSONObject(i) ?: continue
-                    val id = obj.optString("id").trim()
-                    val name = obj.optString("name").trim()
-                    if (id.isBlank() || name.isBlank()) continue
+                    val id = obj.str("id").trim()
+                    val name = obj.str("name").trim()
+                    if (id.isBlank() || name.isBlank() || !seenFolderIds.add(id)) continue
                     val pkgs = ArrayList<String>()
                     obj.optJSONArray("packages")?.let { pa ->
                         for (j in 0 until pa.length()) {
@@ -217,11 +218,16 @@ object AppShelfCodec {
         state: AppShelfState,
         name: String,
         initialPackages: List<String> = emptyList(),
-        id: String = "f_${System.currentTimeMillis()}",
+        id: String = "f_${java.util.UUID.randomUUID().toString().take(12)}",
     ): AppShelfState {
         val clean = name.trim().ifBlank { "Folder" }
         val unique = initialPackages.distinct()
-        return state.copy(folders = state.folders + AppFolder(id = id, name = clean, packages = unique))
+        var finalId = id
+        var suffix = 2
+        while (state.folders.any { it.id == finalId }) {
+            finalId = "${id}_${suffix++}"
+        }
+        return state.copy(folders = state.folders + AppFolder(id = finalId, name = clean, packages = unique))
     }
 
     fun renameFolder(state: AppShelfState, folderId: String, name: String): AppShelfState {

@@ -1,5 +1,7 @@
 package com.aussie.tv.data
 
+import java.util.Locale
+
 /**
  * Free, no-login, no-key sources. Verified live 2026-12-09.
  *
@@ -76,20 +78,25 @@ object FreeSources {
         RssFeed("archive-rss", "Internet Archive RSS", "https://archive.org/advancedsearch.php?q={q}&output=rss&rows=20"),
     )
 
-    /** Turn a saved manifest URL into a reusable stream template. */
+    /**
+     * Turn a saved manifest URL into a reusable stream template. A line that is
+     * already a template is kept as written, whether it names {type}, {id}, or
+     * both.
+     */
     fun fromManifestUrl(url: String): String? {
         val trimmed = url.trim().let {
             if (it.startsWith("stremio://", true)) "https://" + it.substring("stremio://".length) else it
         }
-        if (!trimmed.contains("{type}") && !trimmed.endsWith("manifest.json", true)) return null
-        if (trimmed.contains("{type}")) return trimmed
+        if (trimmed.contains("{id}") || trimmed.contains("{type}")) return trimmed
+        if (!trimmed.endsWith("manifest.json", true)) return null
         val base = Regex("""(?i)/?manifest\.json$""").replace(trimmed, "")
         return base.trimEnd('/') + "/stream/{type}/{id}.json"
     }
 
     /**
-     * User templates win; a saved manifest URL is reused; otherwise the baked-in
-     * free addons run with zero setup.
+     * Saved templates run beside the baked-in free addons, not instead of them.
+     * A free host that is already configured is skipped, so one add-on is never
+     * queried twice.
      */
     fun templates(prefs: Prefs): List<Addon> {
         val saved = prefs.scraperUrls.lineSequence()
@@ -97,6 +104,13 @@ object FreeSources {
             .filter { it.length > 12 }
             .mapNotNull { fromManifestUrl(it)?.let { t -> Addon("saved", "Saved addon", t) } }
             .toList()
-        return saved.ifEmpty { addons }
+        if (saved.isEmpty()) return addons
+        val configured = saved.mapNotNull { host(it.template) }.toSet()
+        return saved + addons.filter { host(it.template) !in configured }
     }
+
+    /** The host a template talks to, for the one-addon-per-host rule. */
+    internal fun host(template: String): String? =
+        Regex("""^[A-Za-z][A-Za-z0-9+.-]*://([^/?#]+)""")
+            .find(template)?.groupValues?.get(1)?.lowercase(Locale.US)
 }

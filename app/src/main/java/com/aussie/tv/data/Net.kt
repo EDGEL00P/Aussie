@@ -54,6 +54,54 @@ object Net {
         )
     }
 
+    private fun buildRequest(
+        url: String,
+        headers: Map<String, String>,
+        method: String = "GET",
+        body: okhttp3.RequestBody? = null,
+    ): Request = try {
+        val builder = Request.Builder()
+            .url(url.trim())
+            .header("User-Agent", UA)
+            .header("Accept", "*/*")
+        headers.forEach { (key, value) ->
+            val cleanKey = key.trim()
+            val cleanValue = value.replace("\r", "").replace("\n", "").trim()
+            if (cleanKey.isNotEmpty() && cleanValue.all { it == '\t' || it in '\u0020'..'\u007E' }) {
+                builder.header(cleanKey, cleanValue)
+            }
+        }
+        builder.method(method, body)
+        builder.build()
+    } catch (_: IllegalArgumentException) {
+        // The message and cause would embed the full URL, which may carry credentials;
+        // a URL that carries a credential is a secret (decisions.md).
+        throw IOException("Invalid request URL or header")
+    }
+
+    /**
+     * Header map for direct media requests (ExoPlayer sources and redirect
+     * walking): a default UA when none is given, and names/values stripped to
+     * printable ASCII so a bad header from a scraper can't kill the call.
+     */
+    internal fun mediaHeaders(headers: Map<String, String>): LinkedHashMap<String, String> {
+        val out = LinkedHashMap<String, String>()
+        if (headers.keys.none { it.equals("User-Agent", ignoreCase = true) }) {
+            out["User-Agent"] = UA
+        }
+        for ((key, value) in headers) {
+            val name = key.trim()
+            val clean = value.replace("\r", "").replace("\n", "").trim()
+            if (name.isNotEmpty() &&
+                name.all { it in '\u0021'..'\u007E' && it != ':' } &&
+                clean.all { it == '\t' || it in '\u0020'..'\u007E' }
+            ) {
+                out[name] = clean
+            }
+        }
+        return out
+    }
+
     suspend fun request(
         method: String,
         url: String,
@@ -67,11 +115,6 @@ object Net {
         var attempt = 0
         while (true) {
             attempt++
-            val builder = Request.Builder()
-                .url(url)
-                .header("User-Agent", UA)
-                .header("Accept", "*/*")
-            headers.forEach { (key, value) -> builder.header(key, value) }
             val contentType = headers.entries.firstOrNull { it.key.equals("Content-Type", true) }?.value
             // OkHttp wants a body on POST/PUT even when empty.
             val requestBody = when {
@@ -79,9 +122,9 @@ object Net {
                 method == "POST" || method == "PUT" || method == "PATCH" -> ByteArray(0).toRequestBody(null)
                 else -> null
             }
-            builder.method(method, requestBody)
+            val req = buildRequest(url, headers, method, requestBody)
             val outcome = try {
-                cancellable(Http.client(timeoutMs.toLong()).newCall(builder.build())) { response ->
+                cancellable(Http.client(timeoutMs.toLong()).newCall(req)) { response ->
                     if (response.isSuccessful) {
                         val text = String(decompress(response.body?.bytes() ?: ByteArray(0)), Charsets.UTF_8)
                         Result.success(text)
@@ -136,7 +179,7 @@ object Net {
      * socket immediately. CoroutineStart.UNDISPATCHED enters awaitCancellation()
      * synchronously before execute() starts, eliminating any startup race window.
      */
-    private suspend fun <T> cancellable(call: Call, read: (Response) -> T): T = coroutineScope {
+    internal suspend fun <T> cancellable(call: Call, read: (Response) -> T): T = coroutineScope {
         ensureActive()
         val finished = AtomicBoolean(false)
         val watcher = launch(start = CoroutineStart.UNDISPATCHED) {
@@ -149,6 +192,9 @@ object Net {
         try {
             ensureActive()
             call.execute().use(read)
+        } catch (e: IOException) {
+            ensureActive()
+            throw e
         } finally {
             finished.set(true)
             watcher.cancel()
@@ -164,9 +210,8 @@ object Net {
         headers: Map<String, String> = emptyMap(),
         timeoutMs: Int = 15_000,
     ): ByteArray = withContext(Dispatchers.IO) {
-        val builder = Request.Builder().url(url).header("User-Agent", UA).header("Accept", "*/*")
-        headers.forEach { (key, value) -> builder.header(key, value) }
-        cancellable(Http.client(timeoutMs.toLong()).newCall(builder.build())) { response ->
+        val req = buildRequest(url, headers)
+        cancellable(Http.client(timeoutMs.toLong()).newCall(req)) { response ->
             if (!response.isSuccessful) {
                 val detail = readErrorPreview(response)
                 throw HttpStatusException(response.code, detail, Retry.retryAfterMs(response.header("Retry-After")))
@@ -209,9 +254,8 @@ object Net {
         timeoutMs: Int = 60_000,
         block: (InputStream) -> T,
     ): T = withContext(Dispatchers.IO) {
-        val builder = Request.Builder().url(url).header("User-Agent", UA).header("Accept", "*/*")
-        headers.forEach { (key, value) -> builder.header(key, value) }
-        cancellable(Http.client(timeoutMs.toLong()).newCall(builder.build())) { response ->
+        val req = buildRequest(url, headers)
+        cancellable(Http.client(timeoutMs.toLong()).newCall(req)) { response ->
             if (!response.isSuccessful) {
                 val detail = readErrorPreview(response)
                 throw HttpStatusException(response.code, detail, Retry.retryAfterMs(response.header("Retry-After")))
@@ -226,9 +270,8 @@ object Net {
      * when it is on). Throws on a non-2xx answer. The caller closes the stream.
      */
     fun open(url: String, headers: Map<String, String> = emptyMap(), timeoutMs: Int = 60_000): InputStream {
-        val builder = Request.Builder().url(url).header("User-Agent", UA).header("Accept", "*/*")
-        headers.forEach { (key, value) -> builder.header(key, value) }
-        val response = Http.client(timeoutMs.toLong()).newCall(builder.build()).execute()
+        val req = buildRequest(url, headers)
+        val response = Http.client(timeoutMs.toLong()).newCall(req).execute()
         if (!response.isSuccessful) {
             val detail = readErrorPreview(response)
             response.close()
@@ -290,11 +333,26 @@ object Net {
     private fun isGzip(bytes: ByteArray): Boolean =
         bytes.size >= 2 && bytes[0] == 0x1f.toByte() && bytes[1] == 0x8b.toByte()
 
-    /** Some panels and EPG hosts serve gzip without saying so. Decode by magic bytes. */
+    private const val MAX_DECOMPRESS_BYTES = 64 * 1024 * 1024
+
+    /** Some panels and EPG hosts serve gzip without saying so. Decode by magic bytes (capped to prevent OOM). */
     fun decompress(bytes: ByteArray): ByteArray {
         if (!isGzip(bytes)) return bytes
-        return runCatching { GZIPInputStream(ByteArrayInputStream(bytes)).use { it.readBytes() } }
-            .getOrDefault(bytes)
+        return runCatching {
+            GZIPInputStream(ByteArrayInputStream(bytes)).use { gz ->
+                val out = java.io.ByteArrayOutputStream()
+                val buf = ByteArray(16 * 1024)
+                var total = 0
+                while (true) {
+                    val n = gz.read(buf)
+                    if (n <= 0) break
+                    total += n
+                    if (total > MAX_DECOMPRESS_BYTES) throw IOException("Decompressed response exceeds limit")
+                    out.write(buf, 0, n)
+                }
+                out.toByteArray()
+            }
+        }.getOrDefault(bytes)
     }
 
     /**

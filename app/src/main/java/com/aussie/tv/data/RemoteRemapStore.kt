@@ -84,7 +84,9 @@ data class KeyRemapRule(
 
         fun friendlyKeyName(keyCode: Int, scanCode: Int = 0): String {
             if (keyCode > 0) {
-                val raw = KeyEvent.keyCodeToString(keyCode).removePrefix("KEYCODE_")
+                val raw = runCatching { KeyEvent.keyCodeToString(keyCode) }.getOrNull()
+                    ?.removePrefix("KEYCODE_")
+                    .orEmpty()
                 if (raw.isNotBlank() && !raw.all { it.isDigit() }) {
                     return raw.replace('_', ' ')
                 }
@@ -123,14 +125,14 @@ object RemoteRemapCodec {
                 val obj = arr.optJSONObject(i) ?: continue
                 val kc = obj.optInt("keyCode", 0)
                 val sc = obj.optInt("scanCode", 0)
-                if (kc <= 0 && sc <= 0) continue
+                if ((kc <= 0 && sc <= 0) || kc in KeyRemapRule.PROTECTED_KEYS) continue
                 val rule = KeyRemapRule(
                     keyCode = kc,
                     scanCode = sc,
-                    keyName = obj.optString("keyName").ifBlank { KeyRemapRule.friendlyKeyName(kc, sc) },
-                    tapAction = obj.optString("tap", KeyRemapRule.ACTION_NONE),
-                    doubleTapAction = obj.optString("double", KeyRemapRule.ACTION_NONE),
-                    holdAction = obj.optString("hold", KeyRemapRule.ACTION_NONE),
+                    keyName = obj.str("keyName").ifBlank { KeyRemapRule.friendlyKeyName(kc, sc) },
+                    tapAction = obj.str("tap").ifBlank { KeyRemapRule.ACTION_NONE },
+                    doubleTapAction = obj.str("double").ifBlank { KeyRemapRule.ACTION_NONE },
+                    holdAction = obj.str("hold").ifBlank { KeyRemapRule.ACTION_NONE },
                 )
                 if (rule.hasAnyAction) out.add(rule)
             }
@@ -139,6 +141,7 @@ object RemoteRemapCodec {
     }
 
     fun upsert(rules: List<KeyRemapRule>, rule: KeyRemapRule): List<KeyRemapRule> {
+        if (rule.keyCode in KeyRemapRule.PROTECTED_KEYS) return rules
         val filtered = rules.filterNot {
             (rule.keyCode > 0 && it.keyCode == rule.keyCode) ||
                 (rule.keyCode <= 0 && rule.scanCode > 0 && it.scanCode == rule.scanCode)
@@ -200,10 +203,12 @@ object RemoteRemapStore {
             .apply()
     }
 
+    @Synchronized
     fun upsert(context: Context, rule: KeyRemapRule) {
         save(context, RemoteRemapCodec.upsert(ensureLoaded(context), rule))
     }
 
+    @Synchronized
     fun remove(context: Context, keyCode: Int, scanCode: Int = 0) {
         save(context, RemoteRemapCodec.remove(ensureLoaded(context), keyCode, scanCode))
     }

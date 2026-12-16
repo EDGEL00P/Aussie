@@ -1,6 +1,7 @@
 package com.aussie.tv.data
 
 import android.content.Context
+import androidx.core.content.edit
 
 /**
  * Remembers that AUSSIE started Android's installer, so the copy that comes
@@ -15,17 +16,22 @@ object SelfUpdate {
 
     private const val FILE = "aussie_self_update"
     private const val KEY_AT = "askedAt"
+    private const val KEY_TARGET = "targetCode"
+    private const val KEY_FROM = "fromCode"
 
     /** Long enough for a slow install on the Shield, short enough to drop a stale stamp. */
     private const val WINDOW_MS = 15 * 60_000L
+    /** Drop a cancelled/failed install note automatically after 24 hours. */
+    private const val NOTE_TTL_MS = 24 * 60 * 60_000L
 
     /** Call right before the installer opens. */
-    fun markAsked(context: Context) {
+    fun markAsked(context: Context, targetCode: Int = 0, fromCode: Int = 0) {
         // commit() flushes synchronously before PackageInstaller kills this process during replacement.
-        context.getSharedPreferences(FILE, Context.MODE_PRIVATE)
-            .edit()
-            .putLong(KEY_AT, System.currentTimeMillis())
-            .commit()
+        context.getSharedPreferences(FILE, Context.MODE_PRIVATE).edit(commit = true) {
+            putLong(KEY_AT, System.currentTimeMillis())
+            putInt(KEY_TARGET, targetCode)
+            putInt(KEY_FROM, fromCode)
+        }
     }
 
     /** True when AUSSIE opened the installer recently, so this copy came from our own update. */
@@ -34,7 +40,26 @@ object SelfUpdate {
         return asked > 0L && now - asked in 0..WINDOW_MS
     }
 
+    /** Describes the outcome of a recent update attempt if this version did not advance. */
+    fun failedNote(context: Context, currentCode: Int, now: Long = System.currentTimeMillis()): String? {
+        val p = context.getSharedPreferences(FILE, Context.MODE_PRIVATE)
+        val asked = p.getLong(KEY_AT, 0L)
+        val target = p.getInt(KEY_TARGET, 0)
+        val from = p.getInt(KEY_FROM, 0)
+        if (asked <= 0L || now - asked !in 0..NOTE_TTL_MS) return null
+        if (target <= 0 || currentCode >= target) return null
+        return if (from > 0 && currentCode == from) {
+            "Previous update did not finish installing."
+        } else {
+            null
+        }
+    }
+
     fun clear(context: Context) {
-        context.getSharedPreferences(FILE, Context.MODE_PRIVATE).edit().remove(KEY_AT).apply()
+        context.getSharedPreferences(FILE, Context.MODE_PRIVATE).edit {
+            remove(KEY_AT)
+            remove(KEY_TARGET)
+            remove(KEY_FROM)
+        }
     }
 }

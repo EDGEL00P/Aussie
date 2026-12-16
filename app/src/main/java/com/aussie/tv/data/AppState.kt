@@ -1,15 +1,20 @@
 package com.aussie.tv.data
 
 import android.content.Context
+import android.util.Log
 import androidx.compose.runtime.getValue
+import com.aussie.tv.R
+import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.schabi.newpipe.extractor.Page
@@ -29,7 +34,6 @@ private class SourceSession(
     var index = 0
     var refreshed = false
     var lastUrl: String? = null
-    val candidates: List<PlayableCandidate> get() = sources.map { it.toPlayableCandidate() }
 }
 
 /**
@@ -44,7 +48,6 @@ class AppState(val context: Context, private val store: SettingsStore? = null) {
 
     /** Direct links kept from earlier plays, so a resume skips the resolve. */
     private val links = ResolvedLinks(context)
-    private val resolver: PlaybackResolver = DefaultPlaybackResolver()
 
     var iptv by mutableStateOf<IptvData?>(null)
         private set
@@ -89,7 +92,6 @@ class AppState(val context: Context, private val store: SettingsStore? = null) {
         private set
     var debridCaching by mutableStateOf(false)
         private set
-    private var autoplayAttempted = false
     private var sourceSession: SourceSession? = null
 
     var guide by mutableStateOf<List<ChannelGuide>>(emptyList())
@@ -135,8 +137,11 @@ class AppState(val context: Context, private val store: SettingsStore? = null) {
                 sportBoardErrors = sportBoardErrors - league.key
             }
             .onFailure { error ->
-                sportBoards = sportBoards - league.key
-                sportBoardErrors = sportBoardErrors + (league.key to friendly(error))
+                // Keep a previously loaded board visible through transient blips; only surface
+                // the error state when we have no board yet (or user explicitly forced a refresh).
+                if (!sportBoards.containsKey(league.key) || force) {
+                    sportBoardErrors = sportBoardErrors + (league.key to friendly(error))
+                }
             }
     }
 
@@ -215,6 +220,8 @@ class AppState(val context: Context, private val store: SettingsStore? = null) {
     private val freeLane = Lane()
     private val collectionsLane = Lane()
     private val tubeLane = Lane()
+    private val trackerLane = Lane()
+    private val playbackStore by lazy { PlaybackStore(context) }
 
     /** A 200k-entry playlist is only re-fetched on failure or a settings change. */
     val iptvHealth = FeedHealth(maxAgeMs = 0L)
@@ -222,13 +229,37 @@ class AppState(val context: Context, private val store: SettingsStore? = null) {
     val debridHealth = FeedHealth(maxAgeMs = 30 * 60_000L)
     val guideHealth = FeedHealth(maxAgeMs = EpgRepository.REFRESH_INTERVAL_MS)
     val freeHealth = FeedHealth(maxAgeMs = 6 * 60 * 60_000L)
+    val trackerHealth = FeedHealth(maxAgeMs = 15 * 60_000L)
 
     /**
      * Background refreshes belong to the app, not to the screen that asked for
      * them: leaving the launcher for another app must not cut a guide download
      * short, only the timer that starts them waits for the launcher (M30).
      */
-    private val refreshScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    private val scopeErrorHandler = CoroutineExceptionHandler { _, error ->
+        Log.w("AppState", "background task failed", error)
+    }
+    private val refreshScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate + scopeErrorHandler)
+
+    /**
+     * The sleep timer must outlive PlayerScreen: "Background play" disposes the
+     * screen and its 250 ms poll, but the parked player keeps streaming past the
+     * expiry. This app-level watchdog pauses and closes playback itself; the
+     * on-screen poll still handles the visible case, and both clear the timer
+     * before acting so only one of them fires.
+     */
+    private val sleepWatchdog: Job = refreshScope.launch {
+        AppSleepTimer.endAtMs.collectLatest { end ->
+            if (end <= 0L) return@collectLatest
+            val waitMs = end - System.currentTimeMillis()
+            if (waitMs > 0) delay(waitMs)
+            if (AppSleepTimer.isExpired()) {
+                AppSleepTimer.clear()
+                MediaSessionBridge.stopMinimized()
+                closePlayer()
+            }
+        }
+    }
 
     /**
      * Background refresh: reloads whatever is stale or failed. Called on a
@@ -245,8 +276,17 @@ class AppState(val context: Context, private val store: SettingsStore? = null) {
         if (prefs.hasDebrid && debridHealth.due() && !debridLane.busy) {
             refreshScope.launch { loadDebrid(prefs, force = true, replace = false) }
         }
-        if (prefs.hasDebrid && freeHealth.due() && !freeLane.busy) {
+        if ((freeTitles.isNotEmpty() || freeHealth.failing) && freeHealth.due() && !freeLane.busy) {
             refreshScope.launch { loadFree(prefs, force = true, replace = false) }
+        }
+        if ((prefs.hasTrakt || prefs.hasSimkl) && trackerHealth.due() && !trackerLane.busy) {
+            refreshScope.launch {
+                trackerLane.run(replace = false) {
+                    attempt { TrackerSync.syncIfDue(prefs, playbackStore) }
+                        .onSuccess { trackerHealth.ok() }
+                        .onFailure { trackerHealth.fail() }
+                }
+            }
         }
         val data = iptv
         if (data != null && data.channels.isNotEmpty() && guideHealth.due() && !guideLane.busy) {
@@ -256,7 +296,7 @@ class AppState(val context: Context, private val store: SettingsStore? = null) {
 
     /** The default network came back: failed pipelines retry now, not after their backoff. */
     fun networkBack() {
-        listOf(iptvHealth, weatherHealth, debridHealth, guideHealth, freeHealth).forEach { it.networkBack() }
+        listOf(iptvHealth, weatherHealth, debridHealth, guideHealth, freeHealth, trackerHealth).forEach { it.networkBack() }
     }
 
     suspend fun loadIptv(prefs: Prefs, force: Boolean = false, replace: Boolean = true) {
@@ -291,7 +331,8 @@ class AppState(val context: Context, private val store: SettingsStore? = null) {
                             series = cat.series,
                             seriesGroups = cat.seriesGroups,
                         )
-                        val sp = withContext(Dispatchers.Default) { Sports.channels(merged) }
+                        val sp = attempt { withContext(Dispatchers.Default) { Sports.channels(merged) } }
+                            .getOrDefault(emptyList())
                         iptv = merged
                         sportsChannels = sp
                         iptvHealth.ok()
@@ -408,12 +449,20 @@ class AppState(val context: Context, private val store: SettingsStore? = null) {
      */
     var liveFixtures by mutableStateOf<Map<String, List<SportsFeed.Fixture>>>(emptyMap())
         private set
+    private val liveFixturesAt = HashMap<String, Long>()
 
     /** Fresh scoreboard for one league; the last good result stays on failure. */
     suspend fun pollLeague(leagueKey: String) {
         val league = SportsEngine.league(leagueKey) ?: return
         val matches = attempt { SportsFeed.scores(league, force = true) }.getOrNull() ?: return
-        liveFixtures = liveFixtures + (leagueKey to matches.map { SportsFeed.Fixture(league, it) })
+        val now = System.currentTimeMillis()
+        liveFixturesAt[leagueKey] = now
+        val freshOnly = liveFixtures.filterKeys { k ->
+            val at = liveFixturesAt[k] ?: 0L
+            now - at <= LIVE_FIXTURE_TTL_MS
+        }
+        liveFixturesAt.keys.retainAll(freshOnly.keys + leagueKey)
+        liveFixtures = freshOnly + (leagueKey to matches.map { SportsFeed.Fixture(league, it) })
     }
 
     private val homeLeagues = listOf("afl", "nrl", "epl", "ucl", "nba", "nfl", "mlb", "nhl")
@@ -431,29 +480,25 @@ class AppState(val context: Context, private val store: SettingsStore? = null) {
             .filter { SportsFeed.hasFeed(it) }
             .distinct()
 
-    private var homeScoresAgain = false
+    private val homeScoresGate = RerunGate()
 
     /**
      * One scoreboard request per league. A failed league is skipped, not retried.
      * A call made mid-load (say, the guide just landed) runs once more when it ends.
      */
     suspend fun loadHomeFixtures(force: Boolean = false) {
-        if (homeScoresLoading) {
-            homeScoresAgain = true
-            return
-        }
-        homeScoresLoading = true
-        try {
-            do {
-                homeScoresAgain = false
-                loadHomeFixturesOnce(force)
-            } while (homeScoresAgain)
-        } finally {
-            homeScoresLoading = false
+        homeScoresGate.run(force) { f ->
+            homeScoresLoading = true
+            try {
+                loadHomeFixturesOnce(f)
+            } finally {
+                homeScoresLoading = false
+            }
         }
     }
 
     private suspend fun loadHomeFixturesOnce(force: Boolean) {
+        val startedAt = System.currentTimeMillis()
         val leagues = (homeLeagues + guideLeagues()).distinct()
             .take(24)
             .mapNotNull { SportsEngine.league(it) }
@@ -467,12 +512,33 @@ class AppState(val context: Context, private val store: SettingsStore? = null) {
             }.awaitAll().flatten()
         }
         if (loaded.isNotEmpty() || homeFixtures.isEmpty()) homeFixtures = loaded
+        // Prune stale liveFixtures entries older than this home refresh (or TTL) so they
+        // never shadow newer homeFixtures scores once the viewer leaves the player.
+        if (liveFixtures.isNotEmpty()) {
+            val now = System.currentTimeMillis()
+            val refreshedKeys = leagues.map { it.key }.toSet()
+            val kept = liveFixtures.filterKeys { k ->
+                val at = liveFixturesAt[k] ?: 0L
+                val expired = now - at > LIVE_FIXTURE_TTL_MS
+                val superseded = k in refreshedKeys && at < startedAt
+                !expired && !superseded
+            }
+            if (kept.size != liveFixtures.size) {
+                liveFixturesAt.keys.retainAll(kept.keys)
+                liveFixtures = kept
+            }
+        }
     }
 
-    suspend fun loadGuide(prefs: Prefs, iptvData: IptvData, channels: List<Channel>, force: Boolean = false) {
-        val key = "${channels.size}|" +
+    /** Identifies a guide load: playlist shape, EPG urls and manual overrides all invalidate it. */
+    private fun guideCacheKey(channels: List<Channel>, prefs: Prefs): String =
+        "${channels.size}|" +
             channels.take(40).joinToString("|") { it.id } + "|" +
-            channels.takeLast(10).joinToString("|") { it.id } + "|" + prefs.epgUrls
+            channels.takeLast(10).joinToString("|") { it.id } + "|" +
+            prefs.epgUrls + "|" + prefs.epgOverrides.hashCode()
+
+    suspend fun loadGuide(prefs: Prefs, iptvData: IptvData, channels: List<Channel>, force: Boolean = false) {
+        val key = guideCacheKey(channels, prefs)
         val fresh = !guideHealth.failing && guideHealth.lastOk > 0 &&
             System.currentTimeMillis() - guideHealth.lastOk < EpgRepository.REFRESH_INTERVAL_MS
         if (!force && key == guideKey && guide.isNotEmpty() && fresh) return
@@ -489,16 +555,24 @@ class AppState(val context: Context, private val store: SettingsStore? = null) {
                     attempt { EpgRepository.load(context, prefs, iptvData, channels, network = false) }
                         .getOrNull()
                         ?.takeIf { cached -> cached.guides.any { it.programs.isNotEmpty() } }
-                        ?.let { applyGuide(it, key) }
+                        ?.let { attempt { applyGuide(it, key) } }
                 }
                 attempt { EpgRepository.load(context, prefs, iptvData, channels, force = force) }
                     .onSuccess { result ->
-                        guideHealth.ok()
-                        if (result != null) {
-                            applyGuide(result, key)
-                            if (result.guides.isNotEmpty() && result.guides.all { it.programs.isEmpty() }) {
-                                guideError = "No guide data for this playlist."
-                            }
+                        if (result == null) {
+                            guideHealth.ok()
+                        } else {
+                            attempt { applyGuide(result, key) }
+                                .onSuccess {
+                                    guideHealth.ok()
+                                    if (result.guides.isNotEmpty() && result.guides.all { it.programs.isEmpty() }) {
+                                        guideError = "No guide data for this playlist."
+                                    }
+                                }
+                                .onFailure { e ->
+                                    guideHealth.fail()
+                                    if (guide.isEmpty()) guideError = friendly(e)
+                                }
                         }
                     }
                     .onFailure {
@@ -509,6 +583,38 @@ class AppState(val context: Context, private val store: SettingsStore? = null) {
                     }
             } finally {
                 guideLoading = false
+            }
+        }
+    }
+
+    fun epgOverrideFor(channelId: String): String? =
+        SettingsStore.parseEpgOverrides(store?.state?.value?.epgOverrides.orEmpty())[channelId]
+
+    suspend fun searchEpgChannels(query: String, limit: Int = 40): List<EpgDatabase.ChannelOption> =
+        EpgRepository.searchChannels(context, query, limit)
+
+    /** Save or clear a manual EPG link for one channel and re-apply from the local guide DB. */
+    fun setEpgOverride(channelId: String, epgId: String?) {
+        val s = store ?: return
+        val current = SettingsStore.parseEpgOverrides(s.state.value.epgOverrides).toMutableMap()
+        if (epgId.isNullOrBlank()) current.remove(channelId) else current[channelId] = epgId.trim()
+        val formatted = SettingsStore.formatEpgOverrides(current)
+        s.update { it.copy(epgOverrides = formatted) }
+        val data = iptv ?: return
+        val nextPrefs = s.state.value
+        val key = guideCacheKey(data.channels, nextPrefs)
+        refreshScope.launch {
+            // replace=true: a manual relink must apply even if a background refresh is busy.
+            guideLane.run(replace = true) {
+                guideLoading = true
+                try {
+                    val result = attempt {
+                        EpgRepository.load(context, nextPrefs, data, data.channels, network = false)
+                    }.getOrNull() ?: return@run
+                    attempt { applyGuide(result, key) }
+                } finally {
+                    guideLoading = false
+                }
             }
         }
     }
@@ -580,8 +686,14 @@ class AppState(val context: Context, private val store: SettingsStore? = null) {
         }
     }
 
+    /** Dismiss a free-row error so the row stays usable. */
+    fun clearFreeError() {
+        freeError = null
+    }
+
     /** One debrid key resolves every source; no per-addon setup. */
     suspend fun playDebrid(prefs: Prefs, title: FreeTitle) {
+        if (debridResolving != null) return
         debridResolving = title.title
         freeError = null
         try {
@@ -606,20 +718,6 @@ class AppState(val context: Context, private val store: SettingsStore? = null) {
         }
     }
 
-    /** Streaming-platform behaviour: with one debrid key saved, start playing. */
-    suspend fun autoplayDebrid(prefs: Prefs, force: Boolean = false) {
-        if (autoplayAttempted && !force) return
-        if (player != null || lastPlayed != null || prefs.hasOwnIptv || !prefs.hasDebrid) return
-        autoplayAttempted = true
-        if (freeTitles.isEmpty()) loadFree(prefs, true)
-        val title = freeTitles.firstOrNull()
-        if (title == null) {
-            freeError = "Nothing to watch in the free catalogue."
-            return
-        }
-        playDebrid(prefs, title)
-    }
-
     var collections by mutableStateOf<List<CollectionRow>>(emptyList())
         private set
     var collectionsLoading by mutableStateOf(false)
@@ -628,13 +726,26 @@ class AppState(val context: Context, private val store: SettingsStore? = null) {
         private set
 
     suspend fun loadCollections(prefs: Prefs, force: Boolean = false) {
+        if (!prefs.collectionsEnabled) {
+            collections = emptyList()
+            collectionsError = null
+            return
+        }
         if (!force && collections.isNotEmpty()) return
         collectionsLane.run(replace = force) {
             collectionsLoading = true
             collectionsError = null
             try {
                 attempt { CollectionsRepository.build(prefs, debrid, iptv) }
-                    .onSuccess { collections = it }
+                    .onSuccess { rows ->
+                        // A key is set but no row came back: a source failed.
+                        // Keep the last good rows and offer a retry (M40).
+                        if (rows.isEmpty() && prefs.hasMetadata) {
+                            collectionsError = "Collections could not load. Try again."
+                        } else {
+                            collections = rows
+                        }
+                    }
                     .onFailure { collectionsError = friendly(it) }
             } finally {
                 collectionsLoading = false
@@ -681,6 +792,15 @@ class AppState(val context: Context, private val store: SettingsStore? = null) {
 
     private var tubeAuthToken = 0
 
+    /**
+     * Sign-in runs here, not on the caller's composition. The panel leaves the
+     * screen the moment a grant arrives, and the subscriptions fetch that
+     * follows must survive that.
+     */
+    private val tubeAuthScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate + scopeErrorHandler)
+    private var tubeAuthJob: Job? = null
+    private var tubeAuthGranted = false
+
     private var tubeNextPage by mutableStateOf<Page?>(null)
     private var tubePageToken = 0
 
@@ -712,31 +832,29 @@ class AppState(val context: Context, private val store: SettingsStore? = null) {
     private suspend fun loadTubeRows() {
         tubeLoading = true
         tubeError = null
-        try { attempt {
-            coroutineScope {
-                val feeds = listOf(
-                    "Trending Now" to async {
-                        attempt { YouTubeRepository.search("trending videos", 14) }.getOrDefault(emptyList())
-                    },
-                    "Music" to async {
-                        attempt { YouTubeRepository.search("music videos", 14) }.getOrDefault(emptyList())
-                    },
-                    "Gaming" to async {
-                        attempt { YouTubeRepository.kiosk("trending_gaming", 14) }.getOrDefault(emptyList())
-                    },
-                    "Live" to async {
-                        attempt { YouTubeRepository.kiosk("live", 14) }.getOrDefault(emptyList())
-                    },
-                )
-                feeds.map { (title, items) -> YouTubeRow(title, items.await()) }
+        try {
+            val results = coroutineScope {
+                listOf(
+                    "Trending Now" to async { attempt { YouTubeRepository.search("trending videos", 14) } },
+                    "Music" to async { attempt { YouTubeRepository.search("music videos", 14) } },
+                    "Gaming" to async { attempt { YouTubeRepository.kiosk("trending_gaming", 14) } },
+                    "Live" to async { attempt { YouTubeRepository.kiosk("live", 14) } },
+                ).map { (title, result) -> title to result.await() }
             }
-        }.onSuccess { rows ->
-            val filled = rows.filter { it.items.isNotEmpty() }
-            tubeRows = filled
-            tubeHero = filled.firstOrNull()?.items?.firstOrNull { !it.live }
-                ?: filled.firstOrNull()?.items?.firstOrNull()
-            if (filled.isEmpty()) tubeError = "Nothing on YouTube right now. Try again shortly."
-        }.onFailure { tubeError = friendly(it) }
+            val filled = results.mapNotNull { (title, result) ->
+                result.getOrNull()?.takeIf { it.isNotEmpty() }?.let { YouTubeRow(title, it) }
+            }
+            val failure = results.firstNotNullOfOrNull { it.second.exceptionOrNull() }
+            if (filled.isEmpty()) {
+                // Keep what is on screen: a failed refresh must not empty the tab.
+                tubeError = failure?.let { "YouTube is not answering right now. " + friendly(it) }
+                    ?: "Nothing on YouTube right now. Try again shortly."
+            } else {
+                tubeRows = filled
+                tubeHero = filled.firstOrNull()?.items?.firstOrNull { !it.live }
+                    ?: filled.firstOrNull()?.items?.firstOrNull()
+                if (failure != null) tubeError = friendly(failure)
+            }
         } finally {
             tubeLoading = false
         }
@@ -748,19 +866,24 @@ class AppState(val context: Context, private val store: SettingsStore? = null) {
      * land on the sign-in note instead of silently failing.
      */
     suspend fun submitTubeQuery(raw: String) {
-        val route = YouTubeRepository.route(raw)
+        val text = raw.trim()
+        val route = YouTubeRepository.route(text)
         if (route != null) {
             if (route == TubeRoute.Unsupported) {
-                // Rare pages (clips, hashtags) still work: hand them to the app.
-                val target = if (raw.startsWith("http")) raw.trim() else "https://" + raw.trim()
-                attempt { AppsRepository.openYouTube(context, target) }
-                    .onFailure { tubeNotice = "Can't open this page in YouTube." }
+                if (text.startsWith("http://", ignoreCase = true) || text.startsWith("https://", ignoreCase = true)) {
+                    // A link to some other site is not a YouTube page. Handing it to
+                    // the YouTube app would land the viewer on an error screen.
+                    tubeNotice = context.getString(R.string.tube_notice_not_youtube)
+                } else if (!AppsRepository.openYouTube(context, "https://$text")) {
+                    // Rare YouTube pages (clips, hashtags) still work in the app.
+                    tubeNotice = context.getString(R.string.tube_notice_cannot_open)
+                }
             } else {
                 followTube(route)
             }
             return
         }
-        searchTube(raw)
+        searchTube(YouTubeRepository.plainSearchText(text))
     }
 
     /** Search opens as a page: videos, channels and playlists, with MORE paging. */
@@ -771,13 +894,13 @@ class AppState(val context: Context, private val store: SettingsStore? = null) {
     }
 
     suspend fun openTubeSearchPage(query: String, title: String) {
-        openTubeListing(TubeKind.SEARCH, title, query, query) { next ->
-            YouTubeRepository.searchListing(query, next)
+        openTubeListing(TubeKind.SEARCH, title, query, query) {
+            YouTubeRepository.searchListing(query, null)
         }
     }
 
     suspend fun openTubeKiosk(id: String, title: String) {
-        openTubeListing(TubeKind.KIOSK, title, "YouTube tab", id) { next ->
+        openTubeListing(TubeKind.KIOSK, title, "YouTube tab", id) {
             YouTubeRepository.kioskListing(id)
         }
     }
@@ -811,6 +934,7 @@ class AppState(val context: Context, private val store: SettingsStore? = null) {
             kind = TubeKind.SUBSCRIPTIONS,
             title = "Subscriptions",
             subtitle = when {
+                tubeSignedIn -> "Signed in"
                 subs.isEmpty() -> "No channels yet"
                 subs.size == 1 -> "1 channel"
                 else -> "${subs.size} channels"
@@ -832,7 +956,12 @@ class AppState(val context: Context, private val store: SettingsStore? = null) {
                 }
                 .onFailure { if (token == tubePageToken) tubePageError = friendly(it) }
         } finally {
-            if (token == tubePageToken) tubePageLoading = false
+            if (token == tubePageToken) {
+                tubePageLoading = false
+                // The fetch can discover a revoked session; do not leave a
+                // "Sign out" button over an account that is already gone.
+                tubeSignedIn = TubeSession.signedIn(context)
+            }
         }
     }
 
@@ -840,62 +969,76 @@ class AppState(val context: Context, private val store: SettingsStore? = null) {
      * Drives YouTube's TV device-code sign-in: fetches a code, shows it, then
      * polls until the viewer approves on their phone. On success the refresh
      * token is kept by [TubeSession] and the subscriptions page opens.
+     *
+     * Runs on [tubeAuthScope] so the panel going away cannot cancel the fetch
+     * that follows a grant. [cancelTubeSignIn] is the only off switch.
      */
-    suspend fun startTubeSignIn() {
+    fun startTubeSignIn() {
+        tubeAuthJob?.cancel()
+        tubeAuthGranted = false
         val token = ++tubeAuthToken
-        tubeAuthStatus = "Connecting to YouTube..."
-        tubeDevice = null
-        val code = attempt { TubeAuth.beginLogin() }.getOrNull()
-        if (token != tubeAuthToken) return
-        if (code == null) {
-            tubeAuthStatus = "YouTube sign-in didn't start. Check your connection and try again."
-            return
-        }
-        tubeDevice = code
-        tubeAuthStatus = "On your phone, open ${code.verifyUrl} and enter ${code.userCode} - or scan the code."
-        val deadline = System.currentTimeMillis() + code.expiresInSec * 1000L
-        var interval = code.intervalSec
-        while (System.currentTimeMillis() < deadline) {
-            delay(interval * 1000L)
-            if (token != tubeAuthToken) return
-            when (val poll = TubeAuth.pollLogin(code.deviceCode)) {
-                is TubeAuth.LoginPoll.Granted -> {
-                    TubeSession.granted(context, poll.refreshToken)
-                    if (token != tubeAuthToken) return
-                    tubeSignedIn = true
-                    tubeDevice = null
-                    tubeAuthStatus = null
-                    openTubeSubscriptions()
-                    return
-                }
-                TubeAuth.LoginPoll.Pending -> {}
-                TubeAuth.LoginPoll.SlowDown -> interval += 5
-                TubeAuth.LoginPoll.Denied -> {
-                    tubeDevice = null
-                    tubeAuthStatus = "Sign-in was declined on the other device. Try again."
-                    return
-                }
-                TubeAuth.LoginPoll.NoClient -> {
-                    tubeDevice = null
-                    tubeAuthStatus = "YouTube sign-in is unavailable. Try again later."
-                    return
-                }
-                TubeAuth.LoginPoll.Rejected -> {
-                    tubeDevice = null
-                    tubeAuthStatus = "YouTube didn't accept the code. Start sign-in again."
-                    return
-                }
-                TubeAuth.LoginPoll.Retry -> {}
-            }
-        }
-        if (token == tubeAuthToken) {
+        tubeAuthJob = tubeAuthScope.launch {
+            tubeAuthStatus = "Connecting to YouTube..."
             tubeDevice = null
-            tubeAuthStatus = "The sign-in code expired. Start sign-in again."
+            val code = attempt { TubeAuth.beginLogin() }.getOrNull()
+            if (token != tubeAuthToken) return@launch
+            if (code == null) {
+                tubeAuthStatus = "YouTube sign-in didn't start. Check your connection and try again."
+                return@launch
+            }
+            tubeDevice = code
+            tubeAuthStatus = "On your phone, open ${code.verifyUrl} and enter ${code.userCode} - or scan the code."
+            val deadline = System.currentTimeMillis() + code.expiresInSec * 1000L
+            var interval = code.intervalSec
+            while (System.currentTimeMillis() < deadline) {
+                delay(interval * 1000L)
+                if (token != tubeAuthToken) return@launch
+                when (val poll = TubeAuth.pollLogin(code.deviceCode)) {
+                    is TubeAuth.LoginPoll.Granted -> {
+                        TubeSession.granted(context, poll.refreshToken)
+                        if (token != tubeAuthToken) return@launch
+                        tubeSignedIn = true
+                        tubeDevice = null
+                        tubeAuthStatus = null
+                        // The panel disappears on this frame. Mark the grant so the
+                        // panel's cancel is a no-op and the fetch below completes.
+                        tubeAuthGranted = true
+                        openTubeSubscriptions()
+                        return@launch
+                    }
+                    TubeAuth.LoginPoll.Pending -> {}
+                    TubeAuth.LoginPoll.SlowDown -> interval += 5
+                    TubeAuth.LoginPoll.Denied -> {
+                        tubeDevice = null
+                        tubeAuthStatus = "Sign-in was declined on the other device. Try again."
+                        return@launch
+                    }
+                    TubeAuth.LoginPoll.NoClient -> {
+                        tubeDevice = null
+                        tubeAuthStatus = "YouTube sign-in is unavailable. Try again later."
+                        return@launch
+                    }
+                    TubeAuth.LoginPoll.Rejected -> {
+                        tubeDevice = null
+                        tubeAuthStatus = "YouTube didn't accept the code. Start sign-in again."
+                        return@launch
+                    }
+                    TubeAuth.LoginPoll.Retry -> {}
+                }
+            }
+            if (token == tubeAuthToken) {
+                tubeDevice = null
+                tubeAuthStatus = "The sign-in code expired. Start sign-in again."
+            }
         }
     }
 
     fun cancelTubeSignIn() {
+        // A granted flow is mid-way through loading subscriptions; let it land.
+        if (tubeAuthGranted) return
         tubeAuthToken++
+        tubeAuthJob?.cancel()
+        tubeAuthJob = null
         tubeDevice = null
         tubeAuthStatus = null
     }
@@ -950,8 +1093,8 @@ class AppState(val context: Context, private val store: SettingsStore? = null) {
             openTubePlaylist(route.url)
             true
         }
-        is TubeRoute.Kiosk -> {
-            openTubeKiosk(route.id, route.title)
+        TubeRoute.Subscriptions -> {
+            openTubeSubscriptions()
             true
         }
         TubeRoute.SignIn -> {
@@ -985,7 +1128,7 @@ class AppState(val context: Context, private val store: SettingsStore? = null) {
      */
     private fun showTubePage(next: TubePage) {
         val current = tubeView
-        if (current != null && (current.kind != next.kind || current.key != next.key)) {
+        if (current != null && YouTubeRepository.isBackTarget(current, next)) {
             tubeHistory.addLast(TubeBackEntry(current, tubeNextPage))
         }
         tubeNextPage = null
@@ -997,18 +1140,18 @@ class AppState(val context: Context, private val store: SettingsStore? = null) {
         title: String,
         subtitle: String,
         key: String,
-        load: suspend (Page?) -> TubeListing,
+        load: suspend () -> TubeListing,
     ) {
         val token = ++tubePageToken
         tubePageError = null
         tubePageLoading = true
         showTubePage(TubePage(kind = kind, title = title, subtitle = subtitle, key = key))
         try {
-            attempt { load(null) }
+            attempt { load() }
                 .onSuccess { listing ->
                     if (token != tubePageToken) return@onSuccess
                     tubeNextPage = listing.next
-                    tubeView = tubeView?.copy(items = dedupTubeItems(listing.items), hasMore = listing.next != null)
+                    tubeView = tubeView?.copy(items = dedupTubeItems(listing.items))
                     if (listing.items.isEmpty()) tubePageError = "Nothing on this page."
                 }
                 .onFailure { if (token == tubePageToken) tubePageError = friendly(it) }
@@ -1040,7 +1183,6 @@ class AppState(val context: Context, private val store: SettingsStore? = null) {
                     tabs = head.tabs,
                     activeTab = active.url,
                     items = dedupTubeItems(listing.items),
-                    hasMore = listing.next != null,
                     channelId = head.id,
                     channelAvatar = head.avatar,
                 )
@@ -1051,22 +1193,25 @@ class AppState(val context: Context, private val store: SettingsStore? = null) {
         }
     }
 
-    suspend fun openTubeTab(tab: TubeTab) {
+    suspend fun openTubeTab(tab: TubeTab, force: Boolean = false) {
         val view = tubeView ?: return
-        if (view.activeTab == tab.url) return
+        // Re-selecting the tab that is already open still cancels a load that is
+        // in flight: the cursor has already moved to the tab being asked for.
+        if (!force && view.activeTab == tab.url && !tubePageLoading) return
         val token = ++tubePageToken
         tubeNextPage = null
         tubePageError = null
         tubePageLoading = true
+        // Show the new tab now, empty. A spinner is honest; the old tab's rows
+        // under a new tab label are not.
+        tubeView = view.copy(activeTab = tab.url, items = emptyList(),)
         try {
             attempt { YouTubeRepository.channelListing(view.key, tab.label, null) }
                 .onSuccess { listing ->
                     if (token != tubePageToken) return@onSuccess
                     tubeNextPage = listing.next
-                    tubeView = view.copy(
-                        activeTab = tab.url,
+                    tubeView = tubeView?.copy(
                         items = dedupTubeItems(listing.items),
-                        hasMore = listing.next != null,
                     )
                     if (listing.items.isEmpty()) tubePageError = "Nothing in this tab."
                 }
@@ -1098,7 +1243,6 @@ class AppState(val context: Context, private val store: SettingsStore? = null) {
                         },
                         key = url,
                         items = dedupTubeItems(head.listing.items),
-                        hasMore = head.listing.next != null,
                     )
                     if (head.listing.items.isEmpty()) tubePageError = "No videos in this playlist."
                 }
@@ -1118,7 +1262,7 @@ class AppState(val context: Context, private val store: SettingsStore? = null) {
         try {
             attempt {
                 when (view.kind) {
-                    TubeKind.SEARCH, TubeKind.TRENDING -> YouTubeRepository.searchListing(view.key, next)
+                    TubeKind.SEARCH -> YouTubeRepository.searchListing(view.key, next)
                     TubeKind.CHANNEL -> YouTubeRepository.channelListing(
                         view.key,
                         view.tabs.firstOrNull { it.url == view.activeTab }?.label,
@@ -1132,7 +1276,6 @@ class AppState(val context: Context, private val store: SettingsStore? = null) {
                 tubeNextPage = listing.next
                 tubeView = view.copy(
                     items = dedupTubeItems(view.items + listing.items),
-                    hasMore = listing.next != null,
                 )
             }.onFailure { if (token == tubePageToken) tubePageError = friendly(it) }
         } finally {
@@ -1154,6 +1297,7 @@ class AppState(val context: Context, private val store: SettingsStore? = null) {
     /** Re-resolves spent on the video now playing; a fresh play starts at zero. */
     private var tubeRecoverKey: String? = null
     private var tubeRecoveries = 0
+    private var tubeRecovering = false
 
     /**
      * A YouTube stream died mid-play (a 403 from poToken enforcement, or a link
@@ -1162,6 +1306,7 @@ class AppState(val context: Context, private val store: SettingsStore? = null) {
      * per video so a hard block ends in the player's error, not a loop.
      */
     private suspend fun recoverTube(playing: PlayRequest, positionMs: Long): Boolean {
+        if (tubeRecovering) return false
         val key = playing.mediaKey ?: return false
         val id = key.removePrefix("yt:")
         if (key != tubeRecoverKey) {
@@ -1172,20 +1317,45 @@ class AppState(val context: Context, private val store: SettingsStore? = null) {
             playerNotice = "YouTube can't play this video right now. Try again in a few minutes."
             return false
         }
-        tubeRecoveries++
-        playerNotice = "Reconnecting to YouTube..."
-        val video = YouTubeVideo(id, playing.title, "", playing.artUrl, 0, 0, "", playing.isLive)
-        val provider = TubePoToken.fromUrl(store?.current?.tubePoTokenUrl)
-        return attempt { YouTubeRepository.playRequest(video, provider) }
-            .onSuccess { fresh ->
-                // The player is still on this video: the viewer has not moved on.
-                if (player?.mediaKey == key) {
-                    val start = if (fresh.isLive) 0L else positionMs
-                    play(fresh.copy(startPositionMs = start), queue)
+        tubeRecovering = true
+        return try {
+            tubeRecoveries++
+            playerNotice = "Reconnecting to YouTube..."
+            val video = YouTubeVideo(id, playing.title, "", playing.artUrl, 0, 0, "", playing.isLive)
+            attempt { YouTubeRepository.playRequest(video, tubePoProvider(), forceRefresh = true) }
+                .onSuccess { fresh ->
+                    // The player is still on this video: the viewer has not moved on.
+                    if (player?.mediaKey == key) {
+                        val start = if (fresh.isLive) 0L else positionMs
+                        // A trailer stays transient: a reconnect must not write
+                        // watch history or scrobble.
+                        play(fresh.copy(startPositionMs = start, transient = playing.transient), queue)
+                    }
                 }
-            }
-            .onFailure { playerNotice = "Reconnect failed. " + friendly(it) }
-            .isSuccess
+                .onFailure { playerNotice = "Reconnect failed. " + friendly(it) }
+                .isSuccess
+        } finally {
+            tubeRecovering = false
+        }
+    }
+
+    /** The PO token endpoint last seen, so a change flushes the resolved-URL cache. */
+    private var tubePoSeen = ""
+
+    /** The provider for this box; a changed endpoint drops URLs minted for the old one. */
+    private fun tubePoProvider(): TubePoToken.Provider {
+        val url = store?.current?.tubePoTokenUrl.orEmpty()
+        if (url != tubePoSeen) {
+            tubePoSeen = url
+            YouTubeRepository.invalidatePlayCache()
+        }
+        return TubePoToken.fromUrl(url)
+    }
+
+    /** Stops the stream resolution in flight, so Back leaves the overlay at once. */
+    fun cancelTubeResolve() {
+        YouTubeRepository.cancelResolve()
+        tubeResolving = null
     }
 
     /** Resolution happens first; the player only opens with a playable URL. */
@@ -1195,19 +1365,56 @@ class AppState(val context: Context, private val store: SettingsStore? = null) {
         tubeNotice = null
         tubeRecoverKey = null
         try {
-            val provider = TubePoToken.fromUrl(store?.current?.tubePoTokenUrl)
-            attempt { YouTubeRepository.playRequest(video, provider) }
+            attempt { YouTubeRepository.playRequest(video, tubePoProvider()) }
                 .onSuccess { play(it) }
                 .onFailure { e ->
                     tubeNotice = if (e is TubePlayException) friendly(e) else "This video didn't play. " + friendly(e)
                 }
+        } catch (cancel: kotlinx.coroutines.CancellationException) {
+            // The screen left mid-resolve: unblock the extractor thread and go quietly.
+            YouTubeRepository.cancelResolve()
+            throw cancel
         } finally {
             tubeResolving = null
         }
     }
 
-    suspend fun playTubeId(videoId: String) {
-        playTube(YouTubeVideo(videoId, "", "", null, 0, 0, "", false))
+    suspend fun playTubeId(videoId: String, transient: Boolean = false): String? {
+        if (!transient) {
+            playTube(YouTubeVideo(videoId, "", "", null, 0, 0, "", false))
+            return null
+        }
+        // A trailer reports back to the screen that asked for it, so the message
+        // lands in that screen's dialog instead of the YouTube tab's.
+        return resolveTubeId(videoId)
+    }
+
+    /**
+     * Opens a YouTube id in-app as a transient trailer. Returns a message to
+     * show, or null when playback started. The caller owns the notice, so a
+     * fallback chain can report inside its own dialog instead of racing the
+     * global `tubeNotice` dialog.
+     */
+    suspend fun resolveTubeId(videoId: String): String? {
+        if (tubeResolving != null) return "Another video is still opening."
+        val video = YouTubeVideo(videoId, "Trailer", "", null, 0, 0, "", false)
+        tubeResolving = video.title
+        tubeNotice = null
+        tubeRecoverKey = null
+        var failure: String? = null
+        try {
+            attempt { YouTubeRepository.playRequest(video, tubePoProvider()).copy(transient = true) }
+                .onSuccess { play(it) }
+                .onFailure { e ->
+                    failure = if (e is TubePlayException) friendly(e) else "This trailer didn't play. " + friendly(e)
+                }
+        } catch (cancel: kotlinx.coroutines.CancellationException) {
+            YouTubeRepository.cancelResolve()
+            throw cancel
+        } finally {
+            tubeResolving = null
+        }
+        return failure
     }
 
     /**
@@ -1257,14 +1464,7 @@ class AppState(val context: Context, private val store: SettingsStore? = null) {
             }
             val ordered = ranked
                 .filter { it.infoHash != null || it.url.startsWith("http") }
-                .sortedWith(
-                    compareByDescending<ScrapedStream> { it.cached }
-                        .thenByDescending { it.playabilityRank() }
-                        .thenByDescending { it.resolutionRank() }
-                        .thenByDescending { it.qualityRank() }
-                        .thenByDescending { if (namesOneEpisode(it)) 1 else 0 }
-                        .thenByDescending { it.relevance },
-                )
+                .sortedWith(StreamQualityUtils.rankComparator(preferEpisodeNamed = { namesOneEpisode(it) }))
             if (ordered.isEmpty()) {
                 return "No sources for ${title.name}. Choose one in SOURCES."
             }
@@ -1288,13 +1488,11 @@ class AppState(val context: Context, private val store: SettingsStore? = null) {
     private fun linkKey(session: SourceSession, stream: ScrapedStream): String =
         episodeKey(session.title, session.season, session.episode) + "|" + stream.identity
 
-    private fun episodeKey(title: CatalogTitle, season: Int?, episode: Int?): String {
-        // A title with no IMDb id (a keyless Cinemeta title) still needs a key of
-        // its own, or every such title shares one resume point (H18).
-        val base = title.id.takeIf { it.isNotBlank() }?.let { "imdb:$it" }
-            ?: "name:${title.type}:${title.name.trim().lowercase(java.util.Locale.US)}"
-        return if (season != null && episode != null) "$base:S${season}E$episode" else base
-    }
+    /** The same key format as every other surface, so progress never splits. */
+    private fun episodeKey(title: CatalogTitle, season: Int?, episode: Int?): String =
+        MediaKeys.forTitle(title.id, title.tmdbId, title.type, season, episode, title.name)
+            // No id, no tmdb id and no name: nothing to key on, so the constant says so.
+            ?: "unknown"
 
     /** A release that names a different episode must never play for this one. */
     private fun namesEpisode(stream: ScrapedStream, season: Int?, episode: Int?): Boolean {
@@ -1342,9 +1540,9 @@ class AppState(val context: Context, private val store: SettingsStore? = null) {
     var dueReminder by mutableStateOf<Reminder?>(null)
         private set
 
-    /** Called on a timer: surfaces the next reminder that has come due. */
+    /** Called on a timer: surfaces the next reminder that has come due while AUSSIE is in front. */
     fun checkReminders(now: Long = System.currentTimeMillis()) {
-        if (dueReminder != null) return
+        if (!AppSignals.foreground || dueReminder != null) return
         val next = reminders.due(now).firstOrNull() ?: return
         // A reminder fires once: it leaves the list as it is shown.
         reminders.remove(next)
@@ -1358,6 +1556,10 @@ class AppState(val context: Context, private val store: SettingsStore? = null) {
     }
 
     fun switchProfile(id: String) {
+        // Stop active and background playback cleanly before swapping profiles.
+        closeSources()
+        closePlayer()
+        MediaSessionBridge.stopMinimized()
         Profiles.setActive(context, id)
         profile = Profiles.current(context)
         lastLiveChannelId = zap.getString("last:${profile.id}", null)
@@ -1446,13 +1648,14 @@ class AppState(val context: Context, private val store: SettingsStore? = null) {
     }
 
     /** A portal link is a network call, so it runs off the screens' own thread. */
-    private val linkScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val linkScope = CoroutineScope(SupervisorJob() + Dispatchers.IO + scopeErrorHandler)
     private var stalkerResolveJob: kotlinx.coroutines.Job? = null
 
     /** Cancels background work owned by this state holder. */
     fun release() {
         linkScope.cancel()
         refreshScope.cancel()
+        tubeAuthScope.cancel()
     }
 
     fun play(request: PlayRequest, upcoming: List<PlayRequest> = emptyList()) {
@@ -1461,10 +1664,14 @@ class AppState(val context: Context, private val store: SettingsStore? = null) {
             stalkerResolveJob?.cancel()
             stalkerResolveJob = linkScope.launch {
                 val prefs = store?.current
-                val link = if (prefs == null) null else Stalker.resolve(prefs, request.url)
+                val link = if (prefs == null) null else attempt { Stalker.resolve(prefs, request.url) }.getOrNull()
                 withContext(Dispatchers.Main) {
                     if (link == null) {
-                        playerNotice = "The portal gave no play address. Check the MAC address and try again."
+                        if (player != null) {
+                            playerNotice = "The portal gave no play address. Check the MAC address and try again."
+                        } else {
+                            iptvError = "The portal gave no play address. Check the MAC address and try again."
+                        }
                     } else {
                         play(request.copy(url = link), upcoming)
                     }
@@ -1473,6 +1680,7 @@ class AppState(val context: Context, private val store: SettingsStore? = null) {
             return
         }
         stalkerResolveJob?.cancel()
+        playerNotice = null
         val channelId = request.channelId
         if (request.isLive && channelId != null && channelId != lastLiveChannelId) {
             previousLiveChannelId = lastLiveChannelId
@@ -1496,6 +1704,24 @@ class AppState(val context: Context, private val store: SettingsStore? = null) {
         val next = queue.firstOrNull() ?: return
         queue = queue.drop(1)
         player = next
+        touchContinueFor(next)
+    }
+
+    /** A screen that resolves its Up Next after play() hands the queue in late. */
+    fun handQueue(items: List<PlayRequest>) {
+        queue = items
+    }
+
+    private fun touchContinueFor(req: PlayRequest) {
+        if (req.isLive || req.transient) return
+        val od = OnDemandStore(context)
+        val tmdb = req.tmdbId?.takeIf { it > 0 }
+        val cardId = when {
+            tmdb != null -> "tm:${if (req.mediaType == "show" || req.season != null) "tv" else "movie"}:$tmdb"
+            else -> null
+        } ?: return
+        val note = if (req.season != null && req.episode != null) "S${req.season}E${req.episode}" else null
+        od.touch(cardId, req.progressKey, note)
     }
 
     /**
@@ -1534,6 +1760,8 @@ class AppState(val context: Context, private val store: SettingsStore? = null) {
             // Put it back so the viewer can try again from the same card.
             pendingNext = next
             playerNotice = error
+        } else {
+            player?.let(::touchContinueFor)
         }
         return error
     }
@@ -1543,6 +1771,9 @@ class AppState(val context: Context, private val store: SettingsStore? = null) {
     }
 
     fun closePlayer() {
+        stalkerResolveJob?.cancel()
+        stalkerResolveJob = null
+        playerNotice = null
         player = null
     }
 
@@ -1551,25 +1782,10 @@ class AppState(val context: Context, private val store: SettingsStore? = null) {
      * False when the current play has no list (a channel, YouTube, a file).
      */
     fun openSources(): Boolean {
-        val session = sourceSession
-        if (session == null) {
-            android.util.Log.i("PlaybackNav", "no session")
-            return false
-        }
-        val current = player
-        if (current == null) {
-            android.util.Log.i("PlaybackNav", "no player")
-            return false
-        }
-        if (session.lastUrl == null || current.url != session.lastUrl) {
-            android.util.Log.i("PlaybackNav", "url changed")
-            return false
-        }
-        if (lastSources.isEmpty()) {
-            android.util.Log.i("PlaybackNav", "empty list")
-            return false
-        }
-        android.util.Log.i("PlaybackNav", "open ${lastSources.size}")
+        val session = sourceSession ?: return false
+        val current = player ?: return false
+        if (session.lastUrl == null || current.url != session.lastUrl) return false
+        if (lastSources.isEmpty()) return false
         sourcesOpen = true
         return true
     }
@@ -1614,13 +1830,14 @@ class AppState(val context: Context, private val store: SettingsStore? = null) {
             if (expired && !session.refreshed) {
                 session.refreshed = true
                 // The CDN refused this link: drop it before asking again.
-                session.sources.getOrNull(session.index)?.let {
-                    withContext(Dispatchers.IO) { links.forget(linkKey(session, it)) }
+                val currentSource = session.sources.getOrNull(session.index)
+                if (currentSource != null) {
+                    withContext(Dispatchers.IO) { links.forget(linkKey(session, currentSource)) }
+                    val again = attempt { playStream(prefs, session, currentSource) }
+                        .getOrElse { friendly(it) }
+                    if (again == null) return true
+                    android.util.Log.i("Playback", "refresh failed: $again")
                 }
-                val again = attempt { playStream(prefs, session, session.sources[session.index]) }
-                    .getOrElse { friendly(it) }
-                if (again == null) return true
-                android.util.Log.i("Playback", "refresh failed: $again")
             }
             val next = tryFrom(prefs, session.index + 1)
             if (next != null) {
@@ -1644,7 +1861,7 @@ class AppState(val context: Context, private val store: SettingsStore? = null) {
             used++
             session.index = index
             session.refreshed = false
-            val error = attempt { playStream(prefs, session, session.sources[index]) }
+            val error = attempt { playStream(prefs, session, session.sources[index], deleteUncached = true) }
                 .getOrElse { friendly(it) }
             if (error == null) return null
             last = error
@@ -1659,21 +1876,24 @@ class AppState(val context: Context, private val store: SettingsStore? = null) {
         prefs: Prefs,
         session: SourceSession,
         stream: ScrapedStream,
+        deleteUncached: Boolean = false,
     ): String? {
         val title = session.title
         val seasonNo = session.season
         val episodeNo = session.episode
-        val hash = stream.infoHash?.takeIf { it.isNotBlank() }
-        val request = if (hash == null) {
-            // Addon resolver link: the addon turns its own config into a CDN
-            // address, so play it as-is and touch no debrid key.
+        val request = if (StreamQualityUtils.isDirectHttp(stream)) {
+            // Pre-resolve addon redirect chains once and guard against provider error clips.
+            val resolved = StreamQualityUtils.resolveReal(stream)
+                ?: throw IllegalStateException("Provider returned an error clip instead of the video.")
             PlayRequest(
                 title = title.name,
                 subtitle = "${stream.addon} - ${stream.title.take(48)}",
-                url = stream.url,
+                url = resolved.url,
+                headers = resolved.headers,
                 mediaKey = episodeKey(title, seasonNo, episodeNo),
                 mediaType = if (title.isSeries) "show" else "movie",
                 imdbId = title.id.takeIf { it.isNotBlank() },
+                tmdbId = title.tmdbId,
                 season = seasonNo,
                 episode = episodeNo,
                 artUrl = title.background ?: title.poster,
@@ -1691,7 +1911,7 @@ class AppState(val context: Context, private val store: SettingsStore? = null) {
             } else {
                 debridCaching = !stream.cached
                 val magnet = stream.url.takeIf { it.startsWith("magnet:") }
-                    ?: "magnet:?xt=urn:btih:$hash"
+                    ?: "magnet:?xt=urn:btih:${stream.infoHash.orEmpty()}"
                 val fresh = DebridRepository.resolveMagnet(
                     prefs = prefs,
                     magnet = magnet,
@@ -1701,6 +1921,7 @@ class AppState(val context: Context, private val store: SettingsStore? = null) {
                     fileIdx = stream.fileIdx,
                     filename = stream.filename,
                     infoHash = stream.infoHash,
+                    deleteUncached = deleteUncached,
                 )
                 links.put(key, fresh.url, fresh.headers)
                 fresh
@@ -1713,6 +1934,7 @@ class AppState(val context: Context, private val store: SettingsStore? = null) {
                 mediaKey = episodeKey(title, seasonNo, episodeNo),
                 mediaType = if (title.isSeries) "show" else "movie",
                 imdbId = title.id.takeIf { it.isNotBlank() },
+                tmdbId = title.tmdbId,
                 season = seasonNo,
                 episode = episodeNo,
                 artUrl = title.background ?: title.poster,
@@ -1741,3 +1963,6 @@ private const val MULTIVIEW_MAX = 4
 
 /** In-app re-resolves per YouTube video before the player shows its error. */
 private const val TUBE_RECOVERIES = 3
+
+/** Polled per-league live fixtures expire after 3 minutes so stale scores never shadow homeFixtures. */
+private const val LIVE_FIXTURE_TTL_MS = 3 * 60_000L

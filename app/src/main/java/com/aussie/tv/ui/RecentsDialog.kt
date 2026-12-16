@@ -57,7 +57,17 @@ fun RecentsDialog(
     var notice by remember { mutableStateOf<String?>(null) }
     val firstFocus = remember { FocusRequester() }
 
-    LaunchedEffect(installedApps) {
+    val lifecycleOwner = androidx.lifecycle.compose.LocalLifecycleOwner.current
+    var resumeTick by remember { mutableStateOf(0) }
+    androidx.compose.runtime.DisposableEffect(lifecycleOwner) {
+        val observer = androidx.lifecycle.LifecycleEventObserver { _, event ->
+            if (event == androidx.lifecycle.Lifecycle.Event.ON_RESUME) resumeTick++
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+
+    LaunchedEffect(installedApps, resumeTick) {
         hasUsage = RecentAppsRepository.hasUsageAccess(context)
         items = RecentAppsRepository.recent(context, installedApps)
     }
@@ -71,7 +81,7 @@ fun RecentsDialog(
             Column {
                 Txt(
                     stringResource(R.string.recents_title).uppercase(),
-                    slab(11.sp, MaterialTheme.colorScheme.primary, 2.4.sp),
+                    labelCaps(11.sp, MaterialTheme.colorScheme.primary, 2.4.sp),
                     maxLines = 1,
                 )
                 Spacer(Modifier.height(4.dp))
@@ -104,7 +114,7 @@ fun RecentsDialog(
         } else {
             LazyRow(
                 modifier = Modifier.fillMaxWidth(),
-                contentPadding = PaddingValues(vertical = 4.dp),
+                contentPadding = PaddingValues(horizontal = Space.xs, vertical = Space.xs),
                 horizontalArrangement = Arrangement.spacedBy(12.dp),
             ) {
                 items(items, key = { it.entry.packageName }) { item ->
@@ -140,8 +150,11 @@ fun RecentsDialog(
         }
     }
 
-    LaunchedEffect(items.isNotEmpty()) {
-        if (items.isNotEmpty()) runCatching { firstFocus.requestFocus() }
+    LaunchedEffect(items.firstOrNull()?.entry?.packageName, selected == null) {
+        if (items.isNotEmpty() && selected == null) {
+            kotlinx.coroutines.delay(80)
+            runCatching { firstFocus.requestFocus() }
+        }
     }
 
     selected?.let { chosen ->
@@ -196,15 +209,16 @@ private fun RecentAppCard(
     val bannerBmp = remember(item.entry.packageName, item.entry.banner) {
         item.entry.banner?.let { runCatching { it.toImageBitmap(320, 180) }.getOrNull() }
     }
-    val iconBmp = remember(item.entry.packageName, item.entry.icon) {
-        item.entry.icon?.let { runCatching { it.toImageBitmap(128) }.getOrNull() }
+    val iconBmp = remember(item.entry.packageName, item.entry.icon, bannerBmp != null) {
+        if (bannerBmp != null) null
+        else item.entry.icon?.let { runCatching { it.toImageBitmap(128) }.getOrNull() }
     }
     Focusable(
         modifier = modifier.width(210.dp).height(166.dp),
         shape = RoundedCornerShape(Radii.lg),
         baseBorder = MaterialTheme.colorScheme.outlineVariant,
-        focusBorder = MaterialTheme.colorScheme.primary,
-        scaleTo = 1.05f,
+        focusBorder = MaterialTheme.colorScheme.focus,
+        scaleTo = FocusScale.card,
         onLongClick = onMenu,
         onClick = onOpen,
     ) {
@@ -237,7 +251,7 @@ private fun RecentAppCard(
                 Spacer(Modifier.height(2.dp))
                 Txt(
                     RecentAppsRepository.relativeTime(item.lastUsedMs),
-                    slab(10.sp, MaterialTheme.colorScheme.muted, 1.2.sp),
+                    labelCaps(10.sp, MaterialTheme.colorScheme.muted, 1.2.sp),
                     maxLines = 1,
                 )
             }

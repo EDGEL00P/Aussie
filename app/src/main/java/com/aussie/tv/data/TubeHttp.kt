@@ -32,6 +32,18 @@ object TubeHttp {
             .addInterceptor(StreamInterceptor())
             .build()
 
+    /** Matches both query-encoded (&c=VISIONOS) and HLS path-encoded (/c/VISIONOS/) URLs (M56). */
+    internal fun isVisionOsUrl(url: String): Boolean =
+        YoutubeParsingHelper.isVisionOsStreamingUrl(url) ||
+            url.contains("/c/VISIONOS/", ignoreCase = true) ||
+            url.contains("c=VISIONOS", ignoreCase = true)
+
+    /** Matches both query-encoded (&c=WEB) and HLS path-encoded (/c/WEB/) URLs. */
+    internal fun isWebUrl(url: String): Boolean =
+        YoutubeParsingHelper.isWebStreamingUrl(url) ||
+            url.contains("/c/WEB/", ignoreCase = true) ||
+            url.contains("c=WEB", ignoreCase = true)
+
     /** The 2-byte body YouTube's clients POST to videoplayback ("x\0"). */
     private val POST_BODY = byteArrayOf(0x78, 0)
 
@@ -62,9 +74,9 @@ object TubeHttp {
 
             val text = target.toString()
             when {
-                YoutubeParsingHelper.isVisionOsStreamingUrl(text) ->
+                isVisionOsUrl(text) ->
                     builder.header("User-Agent", YoutubeParsingHelper.getVisionOsUserAgent(null))
-                YoutubeParsingHelper.isWebStreamingUrl(text) -> {
+                isWebUrl(text) -> {
                     builder.header("User-Agent", USER_AGENT)
                     builder.header("Origin", "https://www.youtube.com")
                     builder.header("Referer", "https://www.youtube.com")

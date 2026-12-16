@@ -45,18 +45,26 @@ object WatchNextPublisher {
         Thread(r, "aussie-watch-next").apply { isDaemon = true }
     }
 
-    /** Deep link URI stored in Watch Next and parsed by MainActivity. */
+    private val lastPublishedAt = java.util.concurrent.ConcurrentHashMap<String, Long>()
+    private const val PUBLISH_MIN_GAP_MS = 30_000L
+
+    /** Stable Watch Next row key: one updating card per TV series instead of per episode. */
+    fun providerKeyFor(request: PlayRequest): String {
+        request.tmdbId?.takeIf { it > 0 }?.let { id ->
+            val kind = if (request.mediaType == "show" || request.season != null) "tv" else "movie"
+            return "tm:$kind:$id"
+        }
+        return request.progressKey
+    }
+
+    /** Deep link URI stored in Watch Next and parsed by MainActivity. Matches TmdbCard.key ("tm:movie:550"). */
     fun deepLinkFor(request: PlayRequest): String {
         val key = request.tmdbId?.takeIf { it > 0 }?.let { id ->
             val kind = if (request.mediaType == "show" || request.season != null) "tv" else "movie"
-            "$kind:$id"
+            "tm:$kind:$id"
         } ?: request.channelId?.let { "ch:$it" } ?: request.progressKey
-        return Uri.Builder()
-            .scheme(SCHEME)
-            .authority(HOST_PLAY)
-            .appendQueryParameter("key", key)
-            .build()
-            .toString()
+        val encoded = java.net.URLEncoder.encode(key, "UTF-8")
+        return "$SCHEME://$HOST_PLAY?key=$encoded"
     }
 
     /** Extracts the playback/title key from an incoming Watch Next deep-link Intent. */
@@ -76,31 +84,39 @@ object WatchNextPublisher {
         positionMs: Long,
         durationMs: Long,
         enabled: Boolean,
+        force: Boolean = false,
     ) {
-        if (!enabled || request.isLive || durationMs <= 0L || positionMs <= 0L) return
+        if (!enabled || request.isLive || request.transient || durationMs <= 0L || positionMs <= 0L) return
+        if (request.mediaType == "video" || request.mediaKey?.startsWith("yt:") == true) return
         val appCtx = context.applicationContext
+        val providerId = providerKeyFor(request)
         val progressRatio = positionMs.toFloat() / durationMs.toFloat()
         if (progressRatio >= 0.90f) {
-            remove(appCtx, request.progressKey)
+            remove(appCtx, request)
             return
         }
+        val now = System.currentTimeMillis()
+        if (!force) {
+            val prev = lastPublishedAt[providerId] ?: 0L
+            if (now - prev < PUBLISH_MIN_GAP_MS) return
+        }
+        lastPublishedAt[providerId] = now
         io.execute {
             runCatching {
                 val watchNextUri = Uri.parse(WATCH_NEXT_URI_STR)
                 val prefs = appCtx.getSharedPreferences(PREF_FILE, Context.MODE_PRIVATE)
-                val providerId = request.progressKey
                 val values = ContentValues().apply {
                     val isShow = request.mediaType == "show" || request.season != null
                     put(COL_TYPE, if (isShow) TYPE_TV_EPISODE else TYPE_MOVIE)
                     put(COL_WATCH_NEXT_TYPE, WATCH_NEXT_TYPE_CONTINUE)
-                    put(COL_LAST_ENGAGEMENT_TIME_UTC_MILLIS, System.currentTimeMillis())
+                    put(COL_LAST_ENGAGEMENT_TIME_UTC_MILLIS, now)
                     put(COL_TITLE, request.title)
                     if (request.subtitle.isNotBlank()) put(COL_SHORT_DESCRIPTION, request.subtitle)
                     request.artUrl?.takeIf { it.isNotBlank() }?.let { put(COL_POSTER_ART_URI, it) }
                     put(COL_INTENT_URI, deepLinkFor(request))
                     put(COL_INTERNAL_PROVIDER_ID, providerId)
-                    put(COL_DURATION_MILLIS, durationMs.toInt())
-                    put(COL_LAST_PLAYBACK_POSITION_MILLIS, positionMs.toInt())
+                    put(COL_DURATION_MILLIS, durationMs.coerceIn(0L, Int.MAX_VALUE.toLong()).toInt())
+                    put(COL_LAST_PLAYBACK_POSITION_MILLIS, positionMs.coerceIn(0L, Int.MAX_VALUE.toLong()).toInt())
                     request.season?.let { put(COL_SEASON_DISPLAY_NUMBER, it.toString()) }
                     request.episode?.let { put(COL_EPISODE_DISPLAY_NUMBER, it.toString()) }
                 }
@@ -122,7 +138,14 @@ object WatchNextPublisher {
         }
     }
 
+    fun remove(context: Context, request: PlayRequest) {
+        val providerId = providerKeyFor(request)
+        remove(context, providerId)
+        if (request.progressKey != providerId) remove(context, request.progressKey)
+    }
+
     fun remove(context: Context, progressKey: String) {
+        lastPublishedAt.remove(progressKey)
         val appCtx = context.applicationContext
         io.execute {
             runCatching {

@@ -30,6 +30,9 @@ object ServiceDiscovery {
 
     suspend fun discover(): List<DiscoveredService> = withContext(Dispatchers.IO) {
         val ip = SetupServer.wifiIp()
+        // wifiIp() falls back to 127.0.0.1 when it finds no LAN interface, so a
+        // loopback address would only scan 254 dead hosts.
+        if (ip.startsWith("127.") || ip == "0.0.0.0") return@withContext emptyList()
         val parts = ip.split('.')
         if (parts.size != 4) return@withContext emptyList()
         val prefix = parts.take(3).joinToString(".")

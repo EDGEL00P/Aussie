@@ -110,6 +110,9 @@ object IptvRepository {
             val key = part.substringBefore('=', "").trim()
             if (key.isEmpty()) continue
             val value = Net.decodeOptionValue(part.substringAfter('=', ""))
+                .replace("\r", "").replace("\n", "")
+                .filter { it == '\t' || it in '\u0020'..'\u007E' }
+                .trim()
             if (value.isEmpty()) continue
             headerName(key, anyHeader)?.let { out[it] = value }
         }
@@ -136,7 +139,16 @@ object IptvRepository {
         val text = raw?.trim().orEmpty()
         if (text.isEmpty()) return null
         val epoch = text.toLongOrNull() ?: return text
-        return java.time.Instant.ofEpochMilli(epoch * 1000L).atZone(java.time.ZoneId.systemDefault()).toLocalDate().toString()
+        if (epoch <= 0L) return null
+        val ms = when {
+            text.length in 9..11 -> epoch * 1000L
+            text.length == 13 -> epoch
+            else -> return null
+        }
+        return runCatching {
+            val date = java.time.Instant.ofEpochMilli(ms).atZone(java.time.ZoneId.systemDefault()).toLocalDate()
+            date.takeIf { it.year in 1970..2200 }?.toString()
+        }.getOrNull()
     }
 
     private val ZONE_OFFSET_RE = Regex("""^(?:UTC|GMT)?([+-])(\d{1,2})(?::?(\d{2}))?$""", RegexOption.IGNORE_CASE)
@@ -156,6 +168,7 @@ object IptvRepository {
         if (offset != null) {
             val hours = offset.groupValues[2].toLongOrNull() ?: return null
             val minutes = offset.groupValues[3].toLongOrNull() ?: 0L
+            if (hours > 14L || minutes > 59L || (hours == 14L && minutes > 0L)) return null
             val sign = if (offset.groupValues[1] == "-") -1L else 1L
             return java.util.SimpleTimeZone((sign * (hours * 60L + minutes) * 60_000L).toInt(), text)
         }
@@ -413,6 +426,11 @@ object IptvRepository {
      * not look like an empty panel. Shared by the live and catalogue halves.
      */
     private suspend fun signInXtream(prefs: Prefs): XtreamSession {
+        // One sign-in per host+login per process: a cold live+catalog load used to
+        // call player_api.php twice. Cleared when the sign-in is rejected, and on
+        // any profile/settings change, so a new session is never served stale.
+        val key = "${normalizeHost(prefs.xtreamHost)}|${prefs.xtreamUser}|${prefs.xtreamPass}"
+        sessionCache[key]?.let { return it }
         val base = normalizeHost(prefs.xtreamHost)
         val user = prefs.xtreamUser
         val pass = prefs.xtreamPass
@@ -447,7 +465,7 @@ object IptvRepository {
 
         // Catch-up start times are read in the server's own zone.
         val serverZone = account.optJSONObject("server_info")?.strOrNull("timezone")
-        return XtreamSession(
+        val session = XtreamSession(
             base = base,
             pathUser = pathEncode(user),
             pathPass = pathEncode(pass),
@@ -456,7 +474,14 @@ object IptvRepository {
             serverZone = serverZone,
             maxConnections = userInfo.str("max_connections").toIntOrNull() ?: 0,
         )
+        sessionCache.clear()
+        sessionCache[key] = session
+        return session
     }
+
+    /** One sign-in per Xtream panel per process, keyed by host+user+pass. */
+    // ConcurrentHashMap: the live and catalog lanes can sign in concurrently.
+    private val sessionCache = java.util.concurrent.ConcurrentHashMap<String, XtreamSession>()
 
     /** Live channels only: the fast half of an Xtream panel. */
     private suspend fun loadXtreamChannels(prefs: Prefs): IptvData = withContext(Dispatchers.IO) {
@@ -499,19 +524,24 @@ object IptvRepository {
         serverZone: String?,
     ): List<Channel> {
         val catNames = categoryNames(catsUrl)
-        val liveJson = attempt { Net.get(streamsUrl, timeoutMs = 60_000) }.getOrNull() ?: return emptyList()
-        val liveArray = attempt { JSONArray(liveJson) }.getOrNull() ?: return emptyList()
+        // A timeout or HTTP error is a real failure: let it reach the caller
+        // instead of showing an empty panel as "no channels".
+        val liveJson = Net.get(streamsUrl, timeoutMs = 60_000)
+        val liveArray = JSONArray(liveJson)
         val live = ArrayList<Channel>(liveArray.length().coerceAtMost(4096))
+        val seenIds = HashSet<String>(liveArray.length().coerceAtMost(4096))
         for (i in 0 until liveArray.length()) {
             val obj = liveArray.optJSONObject(i) ?: continue
             val streamId = obj.strOrNull("stream_id") ?: continue
+            val id = "x:$streamId"
+            if (!seenIds.add(id)) continue
             val group = catNames[obj.str("category_id")]?.ifBlank { null } ?: "Live"
             val archiveDays = if (obj.str("tv_archive") == "1") {
                 obj.str("tv_archive_duration").toIntOrNull()?.coerceIn(1, 14) ?: 1
             } else 0
             live.add(
                 Channel(
-                    id = "x:$streamId",
+                    id = id,
                     name = obj.str("name").ifBlank { "Channel $streamId" },
                     url = "$base/live/$pathUser/$pathPass/$streamId.$liveExt",
                     logo = obj.strOrNull("stream_icon"),
@@ -537,6 +567,7 @@ object IptvRepository {
         pathPass: String,
     ): List<Channel> {
         val vodCatNames = attempt { categoryNames(catsUrl) }.getOrDefault(emptyMap())
+        // Movies are optional: a failed fetch leaves the live list working.
         val vodJson = attempt { Net.get(streamsUrl, timeoutMs = 60_000) }.getOrNull() ?: return emptyList()
         val vodArray = attempt { JSONArray(vodJson) }.getOrNull() ?: return emptyList()
         val movies = ArrayList<Channel>(vodArray.length().coerceAtMost(2048))
@@ -567,6 +598,7 @@ object IptvRepository {
 
     private suspend fun loadXtreamSeries(streamsUrl: String, catsUrl: String): List<SeriesShow> {
         val seriesCats = attempt { categoryNames(catsUrl) }.getOrDefault(emptyMap())
+        // Series are optional too: a failed fetch leaves the live list working.
         val raw = attempt { Net.get(streamsUrl, timeoutMs = 60_000) }.getOrNull()
         return OnDemandRepository.parseSeriesList(raw, seriesCats).distinctBy { it.id }
     }
@@ -617,31 +649,6 @@ object IptvRepository {
         return channels.map { ch ->
             val display = cache.getOrPut(ch.group) { GroupName.parse(ch.group).display }
             if (display == ch.group) ch else ch.copy(group = display)
-        }
-    }
-
-    /** Small helper for the settings screen: is this a reachable Xtream host? */
-    suspend fun testXtream(prefs: Prefs): String = withContext(Dispatchers.IO) {
-        val base = normalizeHost(prefs.xtreamHost)
-        val auth = "username=${URLEncoder.encode(prefs.xtreamUser, "UTF-8")}&password=${URLEncoder.encode(prefs.xtreamPass, "UTF-8")}"
-        val obj = attempt { JSONObject(Net.get("$base/player_api.php?$auth", timeoutMs = 20_000)) }
-            .getOrElse { throw IllegalStateException(it.message ?: "The Xtream panel isn't responding.") }
-        val info = obj.optJSONObject("user_info")
-            ?: throw IllegalStateException("This isn't an Xtream panel.")
-        val status = info.str("status").ifBlank { "unknown" }
-        val expiry = expiryLabel(info.str("exp_date"))
-        val format = info.optJSONArray("allowed_output_formats")?.let { list ->
-            (0 until list.length()).mapNotNull { list.strOrNull(it) }
-                .joinToString("/")
-        }.orEmpty()
-        if (status.equals("Active", true)) {
-            buildString {
-                append("Active account")
-                if (format.isNotBlank()) append(" - live format $format")
-                if (expiry != null) append(" - expires $expiry")
-            }
-        } else {
-            "Account status: $status" + (expiry?.let { " - expires $it" } ?: "")
         }
     }
 }

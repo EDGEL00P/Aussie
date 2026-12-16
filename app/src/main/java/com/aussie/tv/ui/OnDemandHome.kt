@@ -39,15 +39,20 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.sp
+import com.aussie.tv.R
 import com.aussie.tv.data.AppsRepository
 import com.aussie.tv.data.Channel
+import com.aussie.tv.data.CollectionItem
+import com.aussie.tv.data.CollectionRow
 import com.aussie.tv.data.DebridItem
 import com.aussie.tv.data.attempt
 import com.aussie.tv.data.OnDemandStore
@@ -71,7 +76,11 @@ private val EPISODE_KEY = Regex(""":S(\d+)E(\d+)$""")
 
 /** Season and episode of the last thing played under a show, from its key. */
 fun lastEpisodeOf(playKey: String?): Pair<Int, Int>? =
-    playKey?.let { EPISODE_KEY.find(it) }?.let { it.groupValues[1].toInt() to it.groupValues[2].toInt() }
+    playKey?.let { EPISODE_KEY.find(it) }?.let { m ->
+        val s = m.groupValues[1].toIntOrNull() ?: return null
+        val e = m.groupValues[2].toIntOrNull() ?: return null
+        s to e
+    }
 
 internal fun progressOf(playback: PlaybackStore, key: String?): Float? {
     if (key.isNullOrBlank() || playback.watched(key)) return null
@@ -119,13 +128,20 @@ fun CollectionsHome(
     playlistShows: Map<String, SeriesShow> = emptyMap(),
     cloud: Map<String, DebridItem> = emptyMap(),
     onOpenCloud: (DebridItem) -> Unit = {},
+    /** Curated rows from CollectionsRepository, when the toggle is on. */
+    collections: List<CollectionRow> = emptyList(),
+    collectionsError: String? = null,
+    onOpenCollection: (CollectionItem) -> Unit = {},
+    onRetryCollections: () -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     val vm: OnDemandViewModel = viewModel()
     val version = store.version
-    val shelves = remember(type, prefs.mdblistKey) { TmdbShelves.shelves(type, prefs) }
+    val shelfSections = remember(type, prefs.mdblistKey) { TmdbShelves.sections(type, prefs) }
+    val shelves = remember(shelfSections) { shelfSections.flatMap { it.shelves } }
     var seeAll by remember { mutableStateOf<Shelf?>(null) }
     var seeAllPlaylist by remember { mutableStateOf<PlaylistRow?>(null) }
+    var seeAllCollection by remember { mutableStateOf<Pair<CollectionRow, List<CollectionItem>>?>(null) }
     // True while the open grid came from a Home pick, so Back goes Home.
     var gridFromHome by remember { mutableStateOf(false) }
     // Read here, in composition, so a failure redraws the screen.
@@ -136,7 +152,9 @@ fun CollectionsHome(
     // afterwards, from the network or the cache, clear it (M40). A rejected key
     // stays on screen until the key itself changes.
     val tmdbError = tmdbStatus.lastError?.takeIf { keyRejected || tmdbStatus.errorIsCurrent }
-    val emptyShelves = remember(type, prefs.tmdbKey, refresh) { androidx.compose.runtime.mutableStateListOf<String>() }
+    val emptyShelves = remember(type, prefs.tmdbKey, prefs.tmdbToken, prefs.mdblistKey, refresh) {
+        androidx.compose.runtime.mutableStateListOf<String>()
+    }
 
     // A Home pick already knows its collection, so the full grid opens at once
     // instead of asking the viewer to scroll to the row and press SEE ALL.
@@ -222,26 +240,43 @@ fun CollectionsHome(
     // the background; until it does, a plate holds the same space so the rows do
     // not jump when the artwork arrives.
     val heroShelf = remember(shelves, emptyShelves.size) { shelves.firstOrNull { it.key !in emptyShelves } }
-    var heroCard by remember(type, heroShelf?.key) {
-        mutableStateOf(heroShelf?.let { com.aussie.tv.data.Collections.cached(it)?.firstOrNull() })
+    var heroCard by remember(type, heroShelf?.key, prefs.mdblistKey) {
+        mutableStateOf(
+            heroShelf?.takeIf { it.mdblist == null }?.let { com.aussie.tv.data.Collections.cached(it)?.firstOrNull() },
+        )
     }
-    var heroChecked by remember(type, heroShelf?.key) { mutableStateOf(heroCard != null) }
-    LaunchedEffect(heroShelf?.key) {
+    var heroChecked by remember(type, heroShelf?.key, prefs.mdblistKey) { mutableStateOf(heroCard != null) }
+    LaunchedEffect(heroShelf?.key, prefs.mdblistKey) {
         if (!heroChecked && heroShelf != null) {
-            heroCard = attempt { com.aussie.tv.data.Collections.pool(heroShelf) }
-                .getOrDefault(emptyList())
-                .firstOrNull()
+            heroCard = attempt {
+                if (heroShelf.mdblist != null) TmdbShelves.page(prefs, heroShelf, 1)
+                else com.aussie.tv.data.Collections.pool(heroShelf)
+            }.getOrDefault(emptyList()).firstOrNull()
             heroChecked = true
         }
     }
     val heroProgress = heroCard?.let { progressOf(playback, store.recent(it.key)?.playKey) }
     val showHero = initialShelfKey == null && heroShelf != null && (heroCard != null || !heroChecked)
 
+    // Curated collections render as a mosaic wall of artwork: one tile per
+    // collection, its cover lifted from the first title's art. Selecting a tile
+    // opens the title wall from data already in memory — nothing fetches on click.
+    // Each tab shows its own half of a row: a genre rail of films stays off the
+    // TV tab, while cloud and live rows belong to both.
+    val collectionRows = remember(collections, type) {
+        collections.mapNotNull { row ->
+            val items = row.items.filter {
+                it.mediaType == type || it.mediaType == "live" || it.mediaType == "cloud"
+            }
+            if (items.isEmpty()) null else row to items
+        }
+    }
+
     LazyColumn(
         modifier,
         verticalArrangement = Arrangement.spacedBy(RowGap),
-        // The gap under the screen bar belongs to CinemaScreen; this list starts flush.
-        contentPadding = PaddingValues(start = TvLayout.shelfHorizontalPadding, end = TvLayout.shelfHorizontalPadding, top = 0.dp, bottom = TvLayout.shelfEndPadding),
+        // The gap under the screen bar belongs to CinemaScreen; keep slight air for focus lift.
+        contentPadding = PaddingValues(start = Space.xs, end = Space.xs, top = Space.xxs, bottom = TvLayout.shelfEndPadding),
     ) {
         if (showHero) {
             item(key = "featured") {
@@ -250,6 +285,39 @@ fun CollectionsHome(
                     FeaturedHero(card, heroProgress) { onOpen(card) }
                 } else {
                     HeroPlate()
+                }
+            }
+        }
+        if (collectionsError != null && collections.isEmpty()) {
+            item(key = "collections-err") {
+                EmptyPanel(
+                    stringResource(R.string.collections_unavailable),
+                    collectionsError,
+                    action = stringResource(R.string.collections_retry),
+                    onAction = onRetryCollections,
+                )
+            }
+        }
+        if (collectionRows.isNotEmpty()) {
+            item(key = "col-wall-head") { CollectionSection("COLLECTIONS") }
+            // Static chunked rows, not a nested LazyVerticalGrid: a lazy grid
+            // inside a LazyColumn item has unbounded height and will not compose.
+            collectionRows.chunked(DenseColumns).forEachIndexed { index, chunk ->
+                item(key = "col-wall:$index") {
+                    Row(
+                        Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(DenseGap),
+                    ) {
+                        chunk.forEach { (row, items) ->
+                            PlainTile(
+                                title = row.title,
+                                image = items.firstNotNullOfOrNull { it.posterUrl ?: it.backdropUrl },
+                                badge = "",
+                                rating = null,
+                                modifier = Modifier.weight(1f),
+                            ) { seeAllCollection = row to items }
+                        }
+                    }
                 }
             }
         }
@@ -292,18 +360,45 @@ fun CollectionsHome(
             }
         }
         if (tmdbError != null) {
-            item(key = "tmdberr") { EmptyPanel("COLLECTIONS UNAVAILABLE", tmdbError) }
+            item(key = "tmdberr") { EmptyPanel(stringResource(R.string.collections_unavailable), tmdbError) }
         }
-        // No section dividers: every row already names itself, and each divider
-        // here cost a strip of the height the posters need on the first screen.
-        shelves.filter { it.key !in emptyShelves }.groupBy { it.section }.values.forEach { rows ->
-            items(rows, key = { shelf -> shelf.key }) { shelf ->
-                ShelfRow(
-                    shelf, prefs, ::inPlaylist,
-                    onOpen = onOpen,
-                    onSeeAll = { seeAll = shelf },
-                    onEmpty = { if (shelf.key !in emptyShelves) emptyShelves.add(shelf.key) },
-                )
+        // Top Picks stay as full poster rows. Other sections render as compact
+        // category tiles grouped under their section header, not one poster row each.
+        shelfSections.forEach { group ->
+            val rows = group.shelves.filter { it.key !in emptyShelves }
+            if (rows.isEmpty()) return@forEach
+            if (group.title == com.aussie.tv.data.Collections.TOP) {
+                items(rows, key = { shelf -> shelf.key }) { shelf ->
+                    ShelfRow(
+                        shelf, prefs, ::inPlaylist,
+                        onOpen = onOpen,
+                        onSeeAll = { seeAll = shelf },
+                        onEmpty = { if (shelf.key !in emptyShelves) emptyShelves.add(shelf.key) },
+                    )
+                }
+            } else {
+                item(key = "sec:${group.title}") { CollectionSection(group.title) }
+                rows.chunked(DenseColumns).forEachIndexed { index, chunk ->
+                    item(key = "sec:${group.title}:$index") {
+                        Row(
+                            Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(DenseGap),
+                        ) {
+                            chunk.forEach { shelf ->
+                                ShelfCategoryTile(
+                                    shelf = shelf,
+                                    prefs = prefs,
+                                    modifier = Modifier.weight(1f),
+                                    onOpen = { seeAll = shelf },
+                                    onEmpty = { if (shelf.key !in emptyShelves) emptyShelves.add(shelf.key) },
+                                )
+                            }
+                            repeat((DenseColumns - chunk.size).coerceAtLeast(0)) {
+                                Spacer(Modifier.weight(1f))
+                            }
+                        }
+                    }
+                }
             }
         }
         if (playlistRows.isNotEmpty()) {
@@ -352,12 +447,45 @@ fun CollectionsHome(
                     modifier = Modifier.fillMaxWidth().fillMaxHeight(),
                     horizontalArrangement = Arrangement.spacedBy(DenseGap),
                     verticalArrangement = Arrangement.spacedBy(DenseGap),
-                    contentPadding = PaddingValues(top = TvLayout.shelfTopPadding, bottom = TvLayout.shelfEndPadding),
+                    contentPadding = PaddingValues(start = Space.xs, end = Space.xs, top = Space.xs, bottom = TvLayout.shelfEndPadding),
                 ) {
                     itemsIndexed(row.cards.distinctBy { it.id }, key = { _, it -> it.id }, contentType = { _, _ -> "tile" }) { _, card ->
                         PlainTile(card.title, card.image, card.badge, card.rating, Modifier.fillMaxWidth(), compact = true) {
                             seeAllPlaylist = null
                             onOpenPlaylist(card)
+                        }
+                    }
+                }
+            }
+        }
+    }
+    seeAllCollection?.let { (row, items) ->
+        PageFrame(onDismiss = { seeAllCollection = null }) {
+            Column(Modifier.fillMaxSize().pagePadding()) {
+                PageHeader(row.title.uppercase(), "${items.size} TITLES") { seeAllCollection = null }
+                LazyVerticalGrid(
+                    columns = GridCells.Fixed(DenseColumns),
+                    modifier = Modifier.fillMaxWidth().fillMaxHeight(),
+                    horizontalArrangement = Arrangement.spacedBy(DenseGap),
+                    verticalArrangement = Arrangement.spacedBy(DenseGap),
+                    contentPadding = PaddingValues(start = Space.xs, end = Space.xs, top = Space.xs, bottom = TvLayout.shelfEndPadding),
+                ) {
+                    itemsIndexed(items, key = { _, it -> it.id }, contentType = { _, _ -> "tile" }) { _, item ->
+                        PlainTile(
+                            item.title,
+                            item.posterUrl ?: item.backdropUrl,
+                            when (item.source) {
+                                "trakt" -> "TRAKT"
+                                "debrid" -> "CLOUD"
+                                "iptv" -> "LIVE"
+                                else -> ""
+                            },
+                            null,
+                            Modifier.fillMaxWidth(),
+                            compact = true,
+                        ) {
+                            seeAllCollection = null
+                            onOpenCollection(item)
                         }
                     }
                 }
@@ -389,14 +517,14 @@ private fun RowSection(
                 }
                 Txt(title, cond(19.sp, MaterialTheme.colorScheme.onSurface, 2.sp), maxLines = 1)
                 Spacer(Modifier.width(10.dp))
-                Txt(trailing, slab(10.sp, MaterialTheme.colorScheme.muted, 1.6.sp), maxLines = 1)
+                Txt(trailing, labelCaps(10.sp, MaterialTheme.colorScheme.muted, 1.6.sp), maxLines = 1)
             }
             Spacer(Modifier.weight(1f))
             if (onSeeAll != null) SeeAllButton(onSeeAll)
         }
         LazyRow(
             horizontalArrangement = Arrangement.spacedBy(CardGap),
-            contentPadding = PaddingValues(top = TvLayout.shelfTopPadding, bottom = TvLayout.shelfBottomPadding),
+            contentPadding = PaddingValues(horizontal = Space.xs, vertical = Space.xs),
             verticalAlignment = Alignment.Top,
         ) {
             content()
@@ -410,15 +538,16 @@ private fun SeeAllButton(onClick: () -> Unit) {
         modifier = Modifier.height(36.dp),
         shape = RoundedCornerShape(Radii.xs),
         baseBorder = Color.Transparent,
+        focusBorder = MaterialTheme.colorScheme.focus,
         background = Color.Transparent,
-        scaleTo = 1.06f,
+        scaleTo = FocusScale.chip,
         onClick = onClick,
     ) {
         Row(
             Modifier.fillMaxHeight().padding(horizontal = 10.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            Txt("SEE ALL", slab(11.sp, MaterialTheme.colorScheme.primary, 2.sp), maxLines = 1)
+            Txt(stringResource(R.string.od_see_all), labelCaps(11.sp, MaterialTheme.colorScheme.primary, 2.sp), maxLines = 1)
             Spacer(Modifier.width(4.dp))
             GlyphIcon(Glyph.ChevronRight, 14.dp, MaterialTheme.colorScheme.primary)
         }
@@ -432,7 +561,7 @@ private fun CollectionSection(text: String) {
         Modifier.fillMaxWidth().padding(top = 0.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Txt(text.uppercase(), slab(11.sp, MaterialTheme.colorScheme.primary, 3.sp), maxLines = 1)
+        Txt(text.uppercase(), labelCaps(11.sp, MaterialTheme.colorScheme.primary, 3.sp), maxLines = 1)
         Spacer(Modifier.width(12.dp))
         Hairline(Modifier.weight(1f))
     }
@@ -448,8 +577,9 @@ private fun FeaturedHero(card: TmdbCard, progress: Float?, onClick: () -> Unit) 
         modifier = Modifier.fillMaxWidth().height(170.dp),
         shape = RoundedCornerShape(Radii.lg),
         baseBorder = Color.Transparent,
+        focusBorder = MaterialTheme.colorScheme.focus,
         background = MaterialTheme.colorScheme.surfaceContainer,
-        scaleTo = 1.01f,
+        scaleTo = FocusScale.row,
         onClick = onClick,
     ) {
         Box(Modifier.fillMaxSize()) {
@@ -477,7 +607,7 @@ private fun FeaturedHero(card: TmdbCard, progress: Float?, onClick: () -> Unit) 
             Column(
                 Modifier.align(Alignment.BottomStart).fillMaxWidth(0.62f).padding(14.dp),
             ) {
-                Txt("FEATURED", slab(10.sp, MaterialTheme.colorScheme.primary, 2.6.sp), maxLines = 1)
+                Txt(stringResource(R.string.od_featured), labelCaps(10.sp, MaterialTheme.colorScheme.primary, 2.6.sp), maxLines = 1)
                 Spacer(Modifier.height(4.dp))
                 Txt(card.title, display(26.sp, MaterialTheme.colorScheme.onSurface, 0.4.sp), maxLines = 1)
                 Spacer(Modifier.height(4.dp))
@@ -487,7 +617,7 @@ private fun FeaturedHero(card: TmdbCard, progress: Float?, onClick: () -> Unit) 
                         card.ratingLabel,
                         if (card.type == "tv") "SERIES" else "MOVIE",
                     ).joinToString("  -  "),
-                    slab(11.sp, MaterialTheme.colorScheme.primary, 1.8.sp),
+                    labelCaps(11.sp, MaterialTheme.colorScheme.primary, 1.8.sp),
                     maxLines = 1,
                 )
                 if (card.overview.isNotBlank()) {
@@ -512,7 +642,7 @@ private fun FeaturedHero(card: TmdbCard, progress: Float?, onClick: () -> Unit) 
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             GlyphIcon(Glyph.Info, 16.dp, MaterialTheme.colorScheme.onPrimary)
                             Spacer(Modifier.width(8.dp))
-                            Txt("View title", cond(15.sp, MaterialTheme.colorScheme.onPrimary, 1.4.sp), maxLines = 1)
+                            Txt(stringResource(R.string.od_view_title), cond(15.sp, MaterialTheme.colorScheme.onPrimary, 1.4.sp), maxLines = 1)
                         }
                     }
                 }
@@ -522,7 +652,7 @@ private fun FeaturedHero(card: TmdbCard, progress: Float?, onClick: () -> Unit) 
                     Modifier.align(Alignment.BottomStart).fillMaxWidth().height(4.dp)
                         .background(MaterialTheme.colorScheme.onSurface.copy(alpha = 0.2f)),
                 ) {
-                    Box(Modifier.fillMaxWidth(progress.coerceIn(0.03f, 1f)).fillMaxHeight().background(MaterialTheme.colorScheme.primary))
+                    Box(Modifier.fillMaxWidth(progress.coerceIn(0.03f, 1f)).fillMaxHeight().background(MaterialTheme.colorScheme.accentStrong))
                 }
             }
         }
@@ -540,7 +670,7 @@ private fun HeroPlate() {
             .padding(18.dp),
     ) {
         Column(Modifier.align(Alignment.BottomStart)) {
-            Txt("FEATURED", slab(10.sp, MaterialTheme.colorScheme.muted, 2.6.sp), maxLines = 1)
+            Txt(stringResource(R.string.od_featured), labelCaps(10.sp, MaterialTheme.colorScheme.muted, 2.6.sp), maxLines = 1)
             Spacer(Modifier.height(8.dp))
             Box(Modifier.fillMaxWidth(0.42f).height(18.dp).background(MaterialTheme.colorScheme.onSurface.copy(alpha = 0.06f), RoundedCornerShape(Radii.xs)))
             Spacer(Modifier.height(8.dp))
@@ -558,15 +688,41 @@ private fun ShelfRow(
     onSeeAll: () -> Unit,
     onEmpty: () -> Unit,
 ) {
-    var cards by remember(shelf.key) { mutableStateOf<List<TmdbCard>?>(com.aussie.tv.data.Collections.cached(shelf)) }
-    LaunchedEffect(shelf.key) {
-        if (cards == null) cards = attempt { com.aussie.tv.data.Collections.pool(shelf) }.getOrDefault(emptyList())
+    var cards by remember(shelf.key, prefs.mdblistKey) {
+        mutableStateOf<List<TmdbCard>?>(
+            if (shelf.mdblist != null) null else com.aussie.tv.data.Collections.cached(shelf),
+        )
+    }
+    var failed by remember(shelf.key, prefs.mdblistKey) { mutableStateOf(false) }
+    var retry by remember(shelf.key, prefs.mdblistKey) { mutableIntStateOf(0) }
+    LaunchedEffect(shelf.key, prefs.mdblistKey, retry) {
+        if (cards == null || retry > 0) {
+            failed = false
+            val result = attempt {
+                if (shelf.mdblist != null) TmdbShelves.page(prefs, shelf, 1)
+                else com.aussie.tv.data.Collections.pool(shelf)
+            }
+            result.onSuccess { cards = it }
+                .onFailure { failed = true; if (cards == null) cards = emptyList() }
+        }
     }
     val all = cards
-    // A row shows the first 150 of the ranked collection; SEE ALL holds the rest.
     val loaded = all?.take(150)
-    if (loaded != null && loaded.isEmpty()) {
+    if (loaded != null && loaded.isEmpty() && !failed) {
         LaunchedEffect(Unit) { onEmpty() }
+        return
+    }
+    if (failed && loaded.isNullOrEmpty()) {
+        RowSection(
+            shelf.title.uppercase(),
+            "COULDN'T LOAD",
+            onSeeAll = { retry++ },
+            icon = HolidayIcons.forKey(shelf.key),
+        ) {
+            item(key = "retry:${shelf.key}") {
+                PlainTile(shelf.title, null, "RETRY", null) { retry++ }
+            }
+        }
         return
     }
     RowSection(
@@ -591,6 +747,51 @@ private fun ShelfRow(
     }
 }
 
+/** A compact category tile for a shelf; opens the shelf's full grid. */
+@Composable
+private fun ShelfCategoryTile(
+    shelf: Shelf,
+    prefs: Prefs,
+    modifier: Modifier = Modifier,
+    onOpen: () -> Unit,
+    onEmpty: () -> Unit,
+) {
+    var cover by remember(shelf.key, prefs.mdblistKey) {
+        mutableStateOf<String?>(
+            (if (shelf.mdblist != null) null else com.aussie.tv.data.Collections.cached(shelf))
+                ?.firstOrNull()?.let { it.backdrop ?: it.poster },
+        )
+    }
+    var failed by remember(shelf.key, prefs.mdblistKey) { mutableStateOf(false) }
+    var checked by remember(shelf.key, prefs.mdblistKey) { mutableStateOf(cover != null) }
+    var retry by remember(shelf.key, prefs.mdblistKey) { mutableIntStateOf(0) }
+    LaunchedEffect(shelf.key, prefs.mdblistKey, retry) {
+        if (checked && retry == 0) return@LaunchedEffect
+        failed = false
+        val result = attempt {
+            if (shelf.mdblist != null) TmdbShelves.page(prefs, shelf, 1)
+            else com.aussie.tv.data.Collections.pool(shelf)
+        }
+        result.onSuccess { list ->
+            cover = list.firstOrNull()?.let { it.backdrop ?: it.poster }
+            checked = true
+            if (list.isEmpty()) onEmpty()
+        }.onFailure {
+            failed = true
+            checked = true
+        }
+    }
+    PlainTile(
+        title = shelf.title,
+        image = cover,
+        badge = if (failed) "RETRY" else "",
+        rating = null,
+        modifier = modifier,
+        compact = true,
+        onClick = { if (failed) { retry++ } else onOpen() },
+    )
+}
+
 /** SEE ALL: the whole collection as a full page, paged via Paging 3. */
 @Composable
 private fun ShelfGrid(
@@ -601,23 +802,39 @@ private fun ShelfGrid(
     onOpen: (TmdbCard) -> Unit,
     onDismiss: () -> Unit,
 ) {
-    val cards = remember(shelf.key, prefs.tmdbKey, prefs.tmdbToken) { vm.shelfPager(prefs, shelf) }
+    val cards = remember(shelf.key, prefs.tmdbKey, prefs.tmdbToken, prefs.mdblistKey) { vm.shelfPager(prefs, shelf) }
         .collectAsLazyPagingItems()
     val count = cards.itemCount
+    val refreshFailed = cards.loadState.refresh is LoadState.Error
+    val appendFailed = cards.loadState.append is LoadState.Error
     val subtitle = when {
         cards.loadState.refresh is LoadState.Loading && count == 0 -> "LOADING..."
-        cards.loadState.refresh is LoadState.Error && count == 0 -> "COULDN'T LOAD THIS COLLECTION"
+        refreshFailed && count == 0 -> "COULDN'T LOAD THIS COLLECTION"
         else -> "$count TITLES - NEWEST AND HIGHEST RATED"
     }
     PageFrame(onDismiss = onDismiss) {
         Column(Modifier.fillMaxSize().pagePadding()) {
             PageHeader(shelf.title.uppercase(), subtitle, onDismiss)
+            if ((refreshFailed && count == 0) || appendFailed) {
+                Row(
+                    Modifier.fillMaxWidth().padding(bottom = 10.dp),
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Txt(
+                        stringResource(if (refreshFailed) R.string.od_load_collection_failed else R.string.od_load_more_failed),
+                        body(15.sp, MaterialTheme.colorScheme.error),
+                        maxLines = 1,
+                    )
+                    GhostButton(stringResource(R.string.home_try_again), { cards.retry() }, glyph = Glyph.Refresh)
+                }
+            }
             LazyVerticalGrid(
                 columns = GridCells.Fixed(DenseColumns),
                 modifier = Modifier.fillMaxWidth().fillMaxHeight(),
                 horizontalArrangement = Arrangement.spacedBy(DenseGap),
                 verticalArrangement = Arrangement.spacedBy(DenseGap),
-                contentPadding = PaddingValues(top = TvLayout.shelfTopPadding, bottom = TvLayout.shelfEndPadding),
+                contentPadding = PaddingValues(start = Space.xs, end = Space.xs, top = Space.xs, bottom = TvLayout.shelfEndPadding),
             ) {
                 items(
                     count = cards.itemCount,
@@ -644,7 +861,7 @@ private fun PageHeader(title: String, subtitle: String, onClose: () -> Unit) {
     Row(Modifier.fillMaxWidth().height(56.dp), verticalAlignment = Alignment.CenterVertically) {
         Column(Modifier.weight(1f)) {
             Txt(title, display(28.sp, MaterialTheme.colorScheme.onSurface, 0.4.sp), maxLines = 1)
-            Txt(subtitle, slab(11.sp, MaterialTheme.colorScheme.primary, 2.sp), maxLines = 1)
+            Txt(subtitle, labelCaps(11.sp, MaterialTheme.colorScheme.primary, 2.sp), maxLines = 1)
         }
         BackButton(onClose)
     }
@@ -690,11 +907,18 @@ fun PlainTile(
     compact: Boolean = false,
     onClick: () -> Unit,
 ) {
-    Focusable(modifier = modifier, shape = RoundedCornerShape(Radii.md), onClick = onClick) {
+    Focusable(
+        modifier = modifier,
+        shape = RoundedCornerShape(Radii.md),
+        focusBorder = MaterialTheme.colorScheme.focus,
+        scaleTo = FocusScale.card,
+        onClick = onClick,
+    ) {
         Column {
             Box(
                 Modifier.fillMaxWidth().aspectRatio(2f / 3f)
-                    .background(MaterialTheme.colorScheme.background.copy(alpha = 0.35f), RoundedCornerShape(Radii.md)),
+                    .clip(RoundedCornerShape(Radii.md))
+                    .background(MaterialTheme.colorScheme.background.copy(alpha = 0.35f)),
             ) {
                 Txt(
                     monogram(title),
@@ -708,19 +932,19 @@ fun PlainTile(
                         Modifier.align(Alignment.TopStart).padding(4.dp)
                             .background(MaterialTheme.colorScheme.background.copy(alpha = 0.8f), RoundedCornerShape(Radii.xs))
                             .padding(horizontal = 5.dp, vertical = 2.dp),
-                    ) { Txt(badge, slab(7.sp, MaterialTheme.colorScheme.primary, 1.2.sp), maxLines = 1) }
+                    ) { Txt(badge, labelCaps(7.sp, MaterialTheme.colorScheme.primary, 1.2.sp), maxLines = 1) }
                 }
                 rating?.let {
                     Box(
                         Modifier.align(Alignment.TopEnd).padding(4.dp)
                             .background(MaterialTheme.colorScheme.background.copy(alpha = 0.8f), RoundedCornerShape(Radii.xs))
                             .padding(horizontal = 5.dp, vertical = 2.dp),
-                    ) { RatingBadge(it, slab(7.sp, MaterialTheme.colorScheme.onSurface, 1.sp), iconSize = 9.dp) }
+                    ) { RatingBadge(it, labelCaps(7.sp, MaterialTheme.colorScheme.onSurface, 1.sp), iconSize = 9.dp) }
                 }
                 if (progress != null && progress > 0f) {
                     Box(
                         Modifier.align(Alignment.BottomStart).fillMaxWidth().height(3.dp)
-                            .background(MaterialTheme.colorScheme.onSurface.copy(alpha = 0.2f)),
+                            .background(MaterialTheme.colorScheme.outline),
                     ) {
                         Box(Modifier.fillMaxWidth(progress.coerceIn(0.03f, 1f)).fillMaxHeight().background(MaterialTheme.colorScheme.primary))
                     }
@@ -761,6 +985,7 @@ fun TmdbDetailDialog(
     var full by remember(card.key) { mutableStateOf<TmdbFull?>(null) }
     var error by remember(card.key) { mutableStateOf<String?>(null) }
     var reload by remember(card.key) { mutableIntStateOf(0) }
+    var watchedTick by remember(card.key) { mutableIntStateOf(0) }
     LaunchedEffect(card.key, reload) {
         error = null
         attempt { TmdbShelves.full(prefs, card) }
@@ -785,23 +1010,32 @@ fun TmdbDetailDialog(
     // the one being resumed; while every episode of that one is watched the next
     // seasons load too, so a finished finale rolls over instead of replaying (H15).
     val seasonEps = remember(card.key) { androidx.compose.runtime.mutableStateMapOf<Int, List<TmdbEpisode>>() }
-    LaunchedEffect(info, season, resumeSeason) {
+    var seasonError by remember(card.key) { mutableStateOf<String?>(null) }
+    var seasonRetry by remember(card.key) { mutableStateOf(0) }
+    val episodesFailed = stringResource(R.string.od_episodes_failed)
+    LaunchedEffect(info, season, resumeSeason, seasonRetry) {
         if (info == null) return@LaunchedEffect
         fun watchedKey(ep: TmdbEpisode) = info.episodeKey(ep.season, ep.episode)
-        suspend fun ensure(number: Int) {
-            if (number in seasonEps) return
-            // The IMDb id is passed along: a Cinemeta card has no TMDB season to ask for (C12).
-            seasonEps[number] = attempt { TmdbShelves.season(prefs, card.id, number, info.imdbId ?: card.imdbId) }
-                .getOrDefault(emptyList())
+        suspend fun ensure(number: Int): Boolean {
+            if (number in seasonEps) return true
+            // Only cache non-empty or successful results; never pin emptyList() on transient errors.
+            val result = attempt { TmdbShelves.season(prefs, card.id, number, info.imdbId ?: card.imdbId) }
+            result.onSuccess { list ->
+                seasonError = null
+                seasonEps[number] = list
+            }.onFailure { err ->
+                seasonError = err.message ?: episodesFailed
+            }
+            return result.isSuccess
         }
         season?.let { ensure(it) }
         var cursor = resumeSeason?.let { info.seasons.indexOf(it) } ?: -1
         var rounds = 4
         while (cursor >= 0 && cursor < info.seasons.size && rounds-- > 0) {
-            ensure(info.seasons[cursor])
+            if (!ensure(info.seasons[cursor])) break
             val list = seasonEps[info.seasons[cursor]].orEmpty()
-            // Something left to watch here (or nothing watched): no need to look further.
-            if (list.any { !playback.watched(watchedKey(it)) }) break
+            // Empty season or something left to watch here: no need to look further.
+            if (list.isEmpty() || list.any { !playback.watched(watchedKey(it)) }) break
             cursor++
         }
     }
@@ -863,7 +1097,7 @@ fun TmdbDetailDialog(
                                 card.ratingLabel?.let { "$it TMDB" },
                                 if (inPlaylist) "IN YOUR PLAYLIST" else null,
                             ).joinToString("  -  ")
-                            Txt(facts, slab(11.sp, MaterialTheme.colorScheme.primary, 2.sp), maxLines = 1)
+                            Txt(facts, labelCaps(11.sp, MaterialTheme.colorScheme.primary, 2.sp), maxLines = 1)
                             info?.genres?.takeIf { it.isNotEmpty() }?.let {
                                 Spacer(Modifier.height(3.dp))
                                 Txt(it.joinToString("  -  "), cond(12.sp, MaterialTheme.colorScheme.secondary, 1.2.sp), maxLines = 1)
@@ -878,7 +1112,7 @@ fun TmdbDetailDialog(
                             if (people.isNotEmpty()) {
                                 Spacer(Modifier.height(8.dp))
                                 Row(
-                                    Modifier.horizontalScroll(rememberScrollState()),
+                                    Modifier.horizontalScroll(rememberScrollState()).padding(horizontal = Space.xs, vertical = Space.xxs),
                                     horizontalArrangement = Arrangement.spacedBy(12.dp),
                                 ) {
                                     people.take(10).forEach { person ->
@@ -888,7 +1122,7 @@ fun TmdbDetailDialog(
                                             baseBorder = Color.Transparent,
                                             focusBorder = MaterialTheme.colorScheme.focus,
                                             background = Color.Transparent,
-                                            scaleTo = 1.04f,
+                                            scaleTo = FocusScale.chip,
                                             onClick = { onPerson(person.id) },
                                         ) {
                                             Row(
@@ -906,7 +1140,7 @@ fun TmdbDetailDialog(
                             } else {
                                 info?.cast?.takeIf { it.isNotEmpty() }?.let {
                                     Spacer(Modifier.height(4.dp))
-                                    Txt("CAST: ${it.joinToString(", ")}", body(13.sp, MaterialTheme.colorScheme.muted), maxLines = 1)
+                                    Txt(stringResource(R.string.od_cast_label, it.joinToString(", ")), body(13.sp, MaterialTheme.colorScheme.muted), maxLines = 1)
                                 }
                             }
                             info?.director?.takeIf { it.isNotEmpty() }?.let {
@@ -920,12 +1154,12 @@ fun TmdbDetailDialog(
                                 Spacer(Modifier.height(4.dp))
                                 Row(verticalAlignment = Alignment.CenterVertically) {
                                     Txt(it, body(14.sp, MaterialTheme.colorScheme.error), modifier = Modifier.weight(1f), maxLines = 1)
-                                    GhostButton("Try again", { reload++ }, glyph = Glyph.Refresh)
+                                    GhostButton(stringResource(R.string.action_try_again), { reload++ }, glyph = Glyph.Refresh)
                                 }
                             }
                             Spacer(Modifier.height(12.dp))
                             Row(
-                                Modifier.horizontalScroll(rememberScrollState()),
+                                Modifier.horizontalScroll(rememberScrollState()).padding(horizontal = Space.xs, vertical = Space.xxs),
                                 horizontalArrangement = Arrangement.spacedBy(10.dp),
                             ) {
                                 if (info != null && card.type == "movie") {
@@ -945,7 +1179,7 @@ fun TmdbDetailDialog(
                                         glyph = Glyph.Play,
                                     )
                                     if (canResume) {
-                                        GhostButton("start over", glyph = Glyph.Restart, onClick = {
+                                        GhostButton(stringResource(R.string.od_start_over), glyph = Glyph.Restart, onClick = {
                                             playback.clearPosition(key)
                                             store.saveCard(card)
                                             onPlayMovie(info)
@@ -976,12 +1210,61 @@ fun TmdbDetailDialog(
                                     },
                                     glyph = if (favourite) Glyph.Heart else Glyph.Plus,
                                 )
-                                // The manual source list is one press away (H16).
-                                if (info != null && prefs.hasDebrid) {
-                                    GhostButton("sources", { onSources(info) }, glyph = Glyph.Search)
+                                // The manual source list is one press away — works for direct HTTP addons even without Debrid (H16).
+                                if (info != null) {
+                                    GhostButton(stringResource(R.string.od_sources), { onSources(info) }, glyph = Glyph.Search)
                                 }
-                                if (trailerUrl(info?.trailer) != null) {
-                                    GhostButton("watch trailer", { watchTrailer(context, info?.trailer, onTrailer) }, glyph = Glyph.Broadcast)
+                                if (info != null && card.type == "movie") {
+                                    val key = info.playKey()
+                                    // The playback store is not observable: reading watchedTick
+                                    // re-evaluates the label when a toggle lands.
+                                    val isWatched = version >= 0 && watchedTick >= 0 && playback.watched(key)
+                                    GhostButton(
+                                        stringResource(if (isWatched) R.string.od_mark_unwatched else R.string.od_mark_watched),
+                                        {
+                                            playback.markWatched(key, !isWatched)
+                                            if (!isWatched) {
+                                                playback.clearPosition(key)
+                                                store.forget(card.key)
+                                            } else {
+                                                store.saveCard(card)
+                                            }
+                                            watchedTick++
+                                        },
+                                        glyph = Glyph.CheckCircle,
+                                    )
+                                }
+                                if (store.recent(card.key) != null) {
+                                    GhostButton(
+                                        stringResource(R.string.od_remove_from_continue),
+                                        {
+                                            store.forget(card.key)
+                                            info?.let { full ->
+                                                playback.clearPosition(full.playKey())
+                                                // Positions live per episode, not on the title key:
+                                                // clear every loaded season too, or re-adding the show
+                                                // would still resume mid-episode.
+                                                seasonEps.values.flatten().forEach { ep ->
+                                                    playback.clearPosition(full.episodeKey(ep.season, ep.episode))
+                                                }
+                                            }
+                                        },
+                                        glyph = Glyph.Close,
+                                    )
+                                }
+                                if (trailerUrl(info?.trailer) != null || card.type == "movie") {
+                                    GhostButton(
+                                        stringResource(R.string.od_watch_trailer),
+                                        {
+                                            val explicit = info?.trailer
+                                            if (trailerUrl(explicit) != null) {
+                                                watchTrailer(context, explicit, onTrailer)
+                                            } else {
+                                                onTrailer("apple:${card.title}|${card.year}")
+                                            }
+                                        },
+                                        glyph = Glyph.Broadcast,
+                                    )
                                 }
                                 BackButton(onDismiss)
                             }
@@ -992,18 +1275,27 @@ fun TmdbDetailDialog(
                     item(key = "seasons") {
                         Column {
                             Spacer(Modifier.height(4.dp))
-                            Txt("EPISODES", slab(11.sp, MaterialTheme.colorScheme.primary, 2.6.sp), maxLines = 1)
+                            Txt(stringResource(R.string.od_episodes), labelCaps(11.sp, MaterialTheme.colorScheme.primary, 2.6.sp), maxLines = 1)
                             Spacer(Modifier.height(6.dp))
-                            LazyRow(horizontalArrangement = Arrangement.spacedBy(TvLayout.shelfCardGap), contentPadding = PaddingValues(2.dp)) {
+                            LazyRow(
+                                horizontalArrangement = Arrangement.spacedBy(TvLayout.shelfCardGap),
+                                contentPadding = PaddingValues(horizontal = Space.xs, vertical = Space.xxs),
+                            ) {
                                 items(info.seasons.distinct(), key = { it }, contentType = { "season" }) { number ->
                                     val active = number == season
+                                    var focused by remember(number) { mutableStateOf(false) }
                                     Focusable(
                                         modifier = Modifier.height(40.dp),
                                         shape = RoundedCornerShape(Radii.xs),
-                                        baseBorder = if (active) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant,
+                                        baseBorder = if (active) MaterialTheme.colorScheme.primary.copy(alpha = 0.85f) else MaterialTheme.colorScheme.outlineVariant,
                                         focusBorder = MaterialTheme.colorScheme.focus,
-                                        background = if (active) MaterialTheme.colorScheme.primary else Color.Transparent,
-                                        scaleTo = 1.03f,
+                                        background = when {
+                                            focused -> MaterialTheme.colorScheme.primary
+                                            active -> MaterialTheme.colorScheme.primary.copy(alpha = 0.16f)
+                                            else -> Color.Transparent
+                                        },
+                                        scaleTo = FocusScale.chip,
+                                        onFocus = { focused = it },
                                         onClick = { season = number },
                                     ) {
                                         Box(
@@ -1012,7 +1304,15 @@ fun TmdbDetailDialog(
                                         ) {
                                             Txt(
                                                 "SEASON $number",
-                                                cond(12.sp, if (active) MaterialTheme.colorScheme.background else MaterialTheme.colorScheme.onSurfaceVariant, 2.sp),
+                                                cond(
+                                                    12.sp,
+                                                    when {
+                                                        focused -> MaterialTheme.colorScheme.onPrimary
+                                                        active -> MaterialTheme.colorScheme.primary
+                                                        else -> MaterialTheme.colorScheme.onSurfaceVariant
+                                                    },
+                                                    2.sp,
+                                                ),
                                                 maxLines = 1,
                                             )
                                         }
@@ -1023,11 +1323,20 @@ fun TmdbDetailDialog(
                     }
                     val eps = episodes
                     when {
+                        eps == null && seasonError != null -> item(key = "eps-error") {
+                            Row(
+                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Txt(seasonError ?: episodesFailed, body(15.sp, MaterialTheme.colorScheme.error), maxLines = 1)
+                                GhostButton(stringResource(R.string.home_try_again), { seasonError = null; seasonRetry++ }, glyph = Glyph.Refresh)
+                            }
+                        }
                         eps == null -> item(key = "eps-loading") {
-                            Txt("Loading episodes...", cond(12.sp, MaterialTheme.colorScheme.primary, 2.sp), maxLines = 1)
+                            Txt(stringResource(R.string.episodes_loading), cond(12.sp, MaterialTheme.colorScheme.primary, 2.sp), maxLines = 1)
                         }
                         eps.isEmpty() -> item(key = "eps-empty") {
-                            Txt("No episodes are available yet.", body(15.sp, MaterialTheme.colorScheme.onSurfaceVariant), maxLines = 1)
+                            Txt(stringResource(R.string.episodes_none), body(15.sp, MaterialTheme.colorScheme.onSurfaceVariant), maxLines = 1)
                         }
                         else -> items(eps.distinctBy { it.label }, key = { it.label }) { ep ->
                             TmdbEpisodeRow(ep, playback, info.episodeKey(ep.season, ep.episode)) {
@@ -1041,10 +1350,16 @@ fun TmdbDetailDialog(
     }
 }
 
+private fun isAired(airDate: String): Boolean {
+    if (airDate.length < 10) return true
+    val today = java.time.LocalDate.now().toString()
+    return airDate.take(10) <= today
+}
+
 /**
  * Half-watched episode, else the one after the last finished, else the first.
- * Starts at the season being resumed and, when that one is finished, rolls into
- * the next season that has episodes (H15).
+ * Excludes unaired future episodes and rolls into
+ * the next season when a finale is finished (H15).
  */
 private fun nextEpisode(
     info: TmdbFull,
@@ -1058,7 +1373,8 @@ private fun nextEpisode(
     if (index < 0) return null
     var first = true
     while (index < info.seasons.size) {
-        val eps = seasonEps[info.seasons[index]] ?: break
+        val raw = seasonEps[info.seasons[index]] ?: break
+        val eps = raw.filter { isAired(it.airDate) }
         if (eps.isNotEmpty()) {
             eps.firstOrNull {
                 val key = info.episodeKey(it.season, it.episode)
@@ -1080,7 +1396,7 @@ private fun nextEpisode(
         index++
     }
     // Nothing left to watch: the show can be started again from the beginning.
-    return seasonEps[from]?.firstOrNull()
+    return seasonEps[from]?.firstOrNull { isAired(it.airDate) }
 }
 
 @Composable
@@ -1090,7 +1406,8 @@ private fun TmdbEpisodeRow(ep: TmdbEpisode, playback: PlaybackStore, key: String
     Focusable(
         modifier = Modifier.fillMaxWidth().height(70.dp),
         shape = RoundedCornerShape(Radii.sm),
-        scaleTo = 1.02f,
+        focusBorder = MaterialTheme.colorScheme.focus,
+        scaleTo = FocusScale.row,
         onClick = onClick,
     ) {
         Row(Modifier.fillMaxSize().padding(6.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -1098,7 +1415,7 @@ private fun TmdbEpisodeRow(ep: TmdbEpisode, playback: PlaybackStore, key: String
                 Txt("E${ep.episode}", cond(15.sp, MaterialTheme.colorScheme.primary.copy(alpha = 0.6f), 1.sp), modifier = Modifier.align(Alignment.Center), maxLines = 1)
                 RemoteImage(ep.still, ep.name, Modifier.fillMaxSize(), ContentScale.Crop, maxPx = 300)
                 if (progress != null) {
-                    Box(Modifier.align(Alignment.BottomStart).fillMaxWidth().height(3.dp).background(MaterialTheme.colorScheme.onSurface.copy(alpha = 0.2f))) {
+                    Box(Modifier.align(Alignment.BottomStart).fillMaxWidth().height(3.dp).background(MaterialTheme.colorScheme.outline)) {
                         Box(Modifier.fillMaxWidth(progress.coerceIn(0.03f, 1f)).fillMaxHeight().background(MaterialTheme.colorScheme.primary))
                     }
                 }
@@ -1109,11 +1426,11 @@ private fun TmdbEpisodeRow(ep: TmdbEpisode, playback: PlaybackStore, key: String
                 if (ep.overview.isNotBlank()) Txt(ep.overview, body(13.sp, MaterialTheme.colorScheme.muted), maxLines = 1)
                 Txt(
                     listOfNotNull(ep.airDate.ifBlank { null }, ep.runtimeMin.takeIf { it > 0 }?.let { "$it MIN" }).joinToString(" - "),
-                    slab(10.sp, MaterialTheme.colorScheme.muted, 1.4.sp),
+                    labelCaps(10.sp, MaterialTheme.colorScheme.muted, 1.4.sp),
                     maxLines = 1,
                 )
             }
-            if (watched) Txt("WATCHED", slab(11.sp, MaterialTheme.colorScheme.secondary, 1.6.sp), maxLines = 1)
+            if (watched) Txt(stringResource(R.string.od_watched), labelCaps(11.sp, MaterialTheme.colorScheme.secondary, 1.6.sp), maxLines = 1)
             Spacer(Modifier.width(6.dp))
         }
     }

@@ -9,17 +9,19 @@ object QrCode {
         if (text.isBlank()) return null
         return try {
             val matrix = QRCodeWriter().encode(text, BarcodeFormat.QR_CODE, size, size)
-            val pixels = IntArray(size * size)
+            val w = matrix.width
+            val h = matrix.height
+            val pixels = IntArray(w * h)
             val black = 0xFF000000.toInt()
             val white = 0xFFFFFFFF.toInt()
-            for (y in 0 until size) {
-                val row = y * size
-                for (x in 0 until size) {
+            for (y in 0 until h) {
+                val row = y * w
+                for (x in 0 until w) {
                     pixels[row + x] = if (matrix[x, y]) black else white
                 }
             }
-            Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888).apply {
-                setPixels(pixels, 0, size, 0, 0, size, size)
+            Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888).apply {
+                setPixels(pixels, 0, w, 0, 0, w, h)
             }
         } catch (t: Throwable) {
             null

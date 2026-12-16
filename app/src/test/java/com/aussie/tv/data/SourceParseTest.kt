@@ -4,7 +4,9 @@ import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.net.URLDecoder
 
 /** Parser checks for the source pipelines: addons, Torznab, RSS and Prowlarr. */
 class SourceParseTest {
@@ -140,5 +142,62 @@ class SourceParseTest {
     @Test
     fun nonMagnetTextHasNoHash() {
         assertNull(ScraperRepository.magnetHash("https://example.test/stream/1"))
+    }
+
+    @Test
+    fun prowlarrImdbQueryUsesTheIdOperator() {
+        val query = URLDecoder.decode(ScraperRepository.prowlarrQuery("tt1375666", "movie"), "UTF-8")
+        assertEquals("query={ImdbId:tt1375666}&type=movie&limit=50", query)
+    }
+
+    @Test
+    fun prowlarrEpisodeQueryNamesSeasonAndEpisode() {
+        val query = URLDecoder.decode(ScraperRepository.prowlarrQuery("tt0944947", "series", 2, 5), "UTF-8")
+        assertEquals("query={ImdbId:tt0944947} {Season:2} {Episode:5}&type=tvsearch&limit=50", query)
+    }
+
+    @Test
+    fun prowlarrTitleQueryStaysABasicSearch() {
+        val query = URLDecoder.decode(ScraperRepository.prowlarrQuery("Big Buck Bunny", "movie"), "UTF-8")
+        assertEquals("query=Big Buck Bunny&type=search&limit=50", query)
+    }
+
+    @Test
+    fun templateWithOnlyAnIdIsKept() {
+        assertEquals(
+            "https://host.example/stream/movie/{id}.json",
+            FreeSources.fromManifestUrl("https://host.example/stream/movie/{id}.json"),
+        )
+    }
+
+    @Test
+    fun manifestUrlBecomesAStreamTemplate() {
+        assertEquals(
+            "https://host.example/config/stream/{type}/{id}.json",
+            FreeSources.fromManifestUrl("https://host.example/config/manifest.json"),
+        )
+        assertNull(FreeSources.fromManifestUrl("https://host.example/not-a-manifest"))
+    }
+
+    @Test
+    fun savedAddOnsRunWithTheFreeOnesAndAreNotDoubled() {
+        val prefs = Prefs(scraperUrls = "https://torrentio.strem.fun/rd=FAKECONFIG/manifest.json")
+        val templates = FreeSources.templates(prefs)
+        assertEquals(
+            "https://torrentio.strem.fun/rd=FAKECONFIG/stream/{type}/{id}.json",
+            templates.first().template,
+        )
+        // The free Torrentio is skipped, because that host is already configured.
+        assertEquals(
+            1,
+            templates.count { FreeSources.host(it.template) == "torrentio.strem.fun" },
+        )
+        assertTrue(templates.any { it.id == "comet" })
+        assertTrue(templates.any { it.id == "mediafusion" })
+    }
+
+    @Test
+    fun emptySettingKeepsTheFreeAddOns() {
+        assertEquals(FreeSources.addons, FreeSources.templates(Prefs()))
     }
 }

@@ -19,16 +19,17 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.aussie.tv.R
 import com.aussie.tv.data.AppEntry
 import com.aussie.tv.data.Channel
 import com.aussie.tv.data.DayForecast
@@ -83,9 +84,9 @@ fun ChannelTile(
     Focusable(
         modifier = modifier,
         shape = RoundedCornerShape(Radii.lg),
-        baseBorder = Color.White.copy(alpha = 0.08f),
-        focusBorder = Color.White.copy(alpha = 0.92f),
-        scaleTo = 1.08f,
+        baseBorder = MaterialTheme.colorScheme.outlineVariant,
+        focusBorder = MaterialTheme.colorScheme.focus,
+        scaleTo = FocusScale.prominent,
         onClick = onClick,
     ) {
         Column {
@@ -112,7 +113,7 @@ fun ChannelTile(
             Column(Modifier.padding(horizontal = 12.dp, vertical = 10.dp)) {
                 Txt(channel.name, cond(18.sp, MaterialTheme.colorScheme.onSurface, 0.4.sp), maxLines = 1)
                 Spacer(Modifier.height(3.dp))
-                Txt(channel.group.uppercase(), slab(10.sp, MaterialTheme.colorScheme.onSurface.copy(alpha = 0.62f), 1.4.sp), maxLines = 1)
+                Txt(channel.group.uppercase(), labelCaps(10.sp, MaterialTheme.colorScheme.onSurface.copy(alpha = 0.62f), 1.4.sp), maxLines = 1)
             }
         }
     }
@@ -136,10 +137,10 @@ fun LiveChannelCard(
     Focusable(
         modifier = modifier,
         shape = RoundedCornerShape(Radii.lg),
-        baseBorder = Color.White.copy(alpha = 0.08f),
-        focusBorder = Color.White.copy(alpha = 0.92f),
+        baseBorder = MaterialTheme.colorScheme.outlineVariant,
+        focusBorder = MaterialTheme.colorScheme.focus,
         background = MaterialTheme.colorScheme.surfaceContainer,
-        scaleTo = 1.08f,
+        scaleTo = FocusScale.prominent,
         onFocus = onFocus,
         onClick = onClick,
     ) {
@@ -166,15 +167,15 @@ fun LiveChannelCard(
                             .background(MaterialTheme.colorScheme.error)
                     )
                     Spacer(Modifier.width(6.dp))
-                    Txt("LIVE", labelCaps(10.sp, Color.White, 1.2.sp), maxLines = 1)
+                    Txt(stringResource(R.string.live_badge_live), labelCaps(10.sp, MaterialTheme.colorScheme.onSurface, 1.2.sp), maxLines = 1)
                     if (favourite) {
                         Spacer(Modifier.width(6.dp))
-                        Txt("\u2605", cond(11.sp, Color.White.copy(alpha = 0.9f), 0.sp), maxLines = 1)
+                        Txt("\u2605", cond(11.sp, MaterialTheme.colorScheme.onSurface.copy(alpha = 0.9f), 0.sp), maxLines = 1)
                     }
                 }
                 Txt(
                     channel.group.uppercase().take(14),
-                    slab(10.sp, MaterialTheme.colorScheme.onSurface.copy(alpha = 0.72f), 1.4.sp),
+                    labelCaps(10.sp, MaterialTheme.colorScheme.onSurface.copy(alpha = 0.72f), 1.4.sp),
                     modifier = Modifier.align(Alignment.TopEnd).padding(10.dp),
                     maxLines = 1,
                 )
@@ -221,9 +222,9 @@ fun LiveChannelCard(
                             .align(Alignment.BottomStart)
                             .fillMaxWidth()
                             .height(3.dp)
-                            .background(Color.White.copy(alpha = 0.10f)),
+                            .background(MaterialTheme.colorScheme.outlineVariant),
                     ) {
-                        Box(Modifier.fillMaxWidth(fraction).height(3.dp).background(Color.White.copy(alpha = 0.85f)))
+                        Box(Modifier.fillMaxWidth(fraction).height(3.dp).background(MaterialTheme.colorScheme.accentStrong))
                     }
                 }
             }
@@ -233,11 +234,11 @@ fun LiveChannelCard(
                 Txt(
                     if (now != null) {
                         val left = ((now.stop - nowMs) / 60_000L).coerceAtLeast(1L)
-                        "${channel.group.uppercase()}  -  $left MIN LEFT"
+                        "${channel.group.uppercase()}  -  ${stringResource(R.string.live_minutes_left, left)}"
                     } else {
                         channel.group.uppercase()
                     },
-                    slab(10.sp, MaterialTheme.colorScheme.muted, 1.4.sp),
+                    labelCaps(10.sp, MaterialTheme.colorScheme.muted, 1.4.sp),
                     maxLines = 1,
                 )
             }
@@ -254,9 +255,9 @@ fun MovieTile(
     Focusable(
         modifier = modifier,
         shape = RoundedCornerShape(Radii.lg),
-        baseBorder = Color.White.copy(alpha = 0.08f),
-        focusBorder = Color.White.copy(alpha = 0.92f),
-        scaleTo = 1.08f,
+        baseBorder = MaterialTheme.colorScheme.outlineVariant,
+        focusBorder = MaterialTheme.colorScheme.focus,
+        scaleTo = FocusScale.prominent,
         onClick = onClick,
     ) {
         Column {
@@ -278,7 +279,7 @@ fun MovieTile(
             Column(Modifier.padding(horizontal = 12.dp, vertical = 12.dp)) {
                 Txt(channel.name, cond(17.sp, MaterialTheme.colorScheme.onSurface, 0.8.sp), maxLines = 1)
                 Spacer(Modifier.height(3.dp))
-                Txt(channel.group.uppercase(), slab(10.sp, MaterialTheme.colorScheme.muted, 1.4.sp), maxLines = 1)
+                Txt(channel.group.uppercase(), labelCaps(10.sp, MaterialTheme.colorScheme.muted, 1.4.sp), maxLines = 1)
             }
         }
     }
@@ -293,8 +294,9 @@ fun DebridTile(
     Focusable(
         modifier = modifier.height(196.dp),
         shape = RoundedCornerShape(Radii.lg),
-        baseBorder = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.06f),
-        scaleTo = 1.03f,
+        baseBorder = MaterialTheme.colorScheme.outlineVariant,
+        focusBorder = MaterialTheme.colorScheme.focus,
+        scaleTo = FocusScale.chip,
         onClick = onClick,
     ) {
         Box(Modifier.fillMaxSize().background(Brush.linearGradient(listOf(MaterialTheme.colorScheme.surfaceContainerHigh, MaterialTheme.colorScheme.surfaceContainer)))) {
@@ -335,9 +337,9 @@ fun AppTile(
     Focusable(
         modifier = modifier.height(142.dp),
         shape = RoundedCornerShape(Radii.lg),
-        baseBorder = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.07f),
-        focusBorder = MaterialTheme.colorScheme.primary,
-        scaleTo = 1.05f,
+        baseBorder = MaterialTheme.colorScheme.outlineVariant,
+        focusBorder = MaterialTheme.colorScheme.focus,
+        scaleTo = FocusScale.card,
         onLongClick = onLongClick,
         onClick = onClick,
     ) {
@@ -352,8 +354,11 @@ fun AppTile(
                 // icons on one line and the grid reads as a single sheet of marks.
                 val bitmap = androidx.compose.runtime.remember(entry.packageName, icon) {
                     if (icon == null) null
-                    else appIconCache.get(entry.packageName) ?: runCatching { icon.toImageBitmap(144) }.getOrNull()?.also {
-                        appIconCache.put(entry.packageName, it)
+                    else {
+                        val iconKey = "${entry.packageName}@${System.identityHashCode(icon)}"
+                        appIconCache.get(iconKey) ?: runCatching { icon.toImageBitmap(144) }.getOrNull()?.also {
+                            appIconCache.put(iconKey, it)
+                        }
                     }
                 }
                 if (bitmap != null) {
@@ -383,7 +388,7 @@ fun AppTile(
                         .border(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.45f), RoundedCornerShape(Radii.pill))
                         .padding(horizontal = 6.dp, vertical = 2.dp),
                 ) {
-                    Txt(badge, slab(8.sp, MaterialTheme.colorScheme.primary, 1.sp), maxLines = 1)
+                    Txt(badge, labelCaps(8.sp, MaterialTheme.colorScheme.primary, 1.sp), maxLines = 1)
                 }
             }
         }
@@ -405,8 +410,8 @@ fun FolderTile(
         modifier = modifier.height(142.dp),
         shape = RoundedCornerShape(Radii.lg),
         baseBorder = MaterialTheme.colorScheme.primary.copy(alpha = 0.25f),
-        focusBorder = MaterialTheme.colorScheme.primary,
-        scaleTo = 1.05f,
+        focusBorder = MaterialTheme.colorScheme.focus,
+        scaleTo = FocusScale.card,
         onLongClick = onLongClick,
         onClick = onClick,
     ) {
@@ -419,9 +424,9 @@ fun FolderTile(
                 Box(
                     Modifier
                         .size(60.dp)
-                        .clip(RoundedCornerShape(14.dp))
-                        .background(Color.White.copy(alpha = 0.08f))
-                        .border(1.dp, Color.White.copy(alpha = 0.16f), RoundedCornerShape(14.dp))
+                        .clip(RoundedCornerShape(Radii.md))
+                        .background(MaterialTheme.colorScheme.outlineVariant)
+                        .border(1.dp, MaterialTheme.colorScheme.outline, RoundedCornerShape(Radii.md))
                         .padding(6.dp),
                     contentAlignment = Alignment.Center,
                 ) {
@@ -437,13 +442,17 @@ fun FolderTile(
                                 Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                                     row.forEach { app ->
                                         val bmp = androidx.compose.runtime.remember(app.packageName, app.icon) {
-                                            app.icon?.let { runCatching { it.toImageBitmap(64) }.getOrNull() }
+                                            val icon = app.icon ?: return@remember null
+                                            val iconKey = "${app.packageName}@${System.identityHashCode(icon)}"
+                                            appIconCache.get(iconKey) ?: runCatching { icon.toImageBitmap(144) }.getOrNull()?.also {
+                                                appIconCache.put(iconKey, it)
+                                            }
                                         }
                                         if (bmp != null) {
                                             androidx.compose.foundation.Image(
                                                 bitmap = bmp,
                                                 contentDescription = null,
-                                                modifier = Modifier.size(20.dp).clip(RoundedCornerShape(4.dp)),
+                                                modifier = Modifier.size(20.dp).clip(RoundedCornerShape(Radii.xs)),
                                             )
                                         } else {
                                             GlyphIcon(Glyph.Apps, 18.dp, MaterialTheme.colorScheme.onSurfaceVariant)
@@ -467,10 +476,10 @@ fun FolderTile(
                     .align(Alignment.TopEnd)
                     .padding(7.dp)
                     .clip(RoundedCornerShape(Radii.pill))
-                    .background(Color.White.copy(alpha = 0.14f))
+                    .background(MaterialTheme.colorScheme.outline)
                     .padding(horizontal = 6.dp, vertical = 2.dp),
             ) {
-                Txt("${entries.size}", digits(9.sp, MaterialTheme.colorScheme.onSurface), maxLines = 1)
+                Txt("${entries.size}", digits(11.sp, MaterialTheme.colorScheme.onSurface), maxLines = 1)
             }
         }
     }
@@ -485,13 +494,13 @@ fun DayTile(day: DayForecast, isToday: Boolean, modifier: Modifier = Modifier) {
             .padding(14.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
-        Txt(day.label, slab(11.sp, if (isToday) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.muted, 1.6.sp), maxLines = 1)
+        Txt(day.label, labelCaps(11.sp, if (isToday) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.muted, 1.6.sp), maxLines = 1)
         Spacer(Modifier.height(10.dp))
         WeatherGlyph(day.code, 34.dp, if (isToday) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant)
         Spacer(Modifier.height(10.dp))
-        Txt("${day.max} C", cond(20.sp, MaterialTheme.colorScheme.onSurface, 1.sp), maxLines = 1)
-        Txt("${day.min} C", cond(13.sp, MaterialTheme.colorScheme.muted, 1.sp), maxLines = 1)
+        Txt("${day.max}\u00B0C", cond(20.sp, MaterialTheme.colorScheme.onSurface, 1.sp), maxLines = 1)
+        Txt("${day.min}\u00B0C", cond(13.sp, MaterialTheme.colorScheme.muted, 1.sp), maxLines = 1)
         Spacer(Modifier.height(4.dp))
-        Txt(weatherText(day.code).uppercase(), slab(6.sp, MaterialTheme.colorScheme.muted, 0.8.sp), maxLines = 1)
+        Txt(weatherText(day.code).uppercase(), labelCaps(10.sp, MaterialTheme.colorScheme.muted, 0.8.sp), maxLines = 1)
     }
 }

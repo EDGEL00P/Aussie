@@ -22,10 +22,6 @@ object DebugSeed {
     var weatherFailure: Boolean = false
         private set
 
-    /** Force the YouTube sign-in attempt to fail. */
-    var tubeAuthFailure: Boolean = false
-        private set
-
     /** Open Sports on a given segment, so the rigid D-pad path is not needed. */
     var sportsSegment: String? = null
         private set
@@ -49,7 +45,6 @@ object DebugSeed {
     fun apply(intent: Intent?, store: SettingsStore) {
         if (intent == null) return
         weatherFailure = intent.getBooleanExtra("debug_weather_fail", false)
-        tubeAuthFailure = intent.getBooleanExtra("debug_auth_fail", false)
         sportsSegment = intent.getStringExtra("debug_sports")
         liveSegment = intent.getStringExtra("debug_live")
         tubePage = intent.getStringExtra("debug_tube")

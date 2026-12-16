@@ -29,10 +29,13 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.aussie.tv.R
+import com.aussie.tv.data.Spoiler
 import com.aussie.tv.data.SportsAnalyst
 import com.aussie.tv.data.SportsFeed
 import kotlinx.coroutines.delay
@@ -116,9 +119,9 @@ fun MatchSpotlight(
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
             Txt(
                 when {
-                    match.live -> "LIVE NOW"
-                    match.finished -> "LAST MATCH"
-                    else -> "NEXT MATCH"
+                    match.live -> stringResource(R.string.sports_live_now)
+                    match.finished -> stringResource(R.string.sports_last_match)
+                    else -> stringResource(R.string.sports_next_match)
                 },
                 cond(14.sp, if (match.live) MaterialTheme.colorScheme.secondary else MaterialTheme.colorScheme.primary, 2.4.sp),
                 maxLines = 1,
@@ -137,18 +140,21 @@ fun MatchSpotlight(
                 horizontalAlignment = Alignment.CenterHorizontally,
             ) {
                 if (match.live || match.finished) {
+                    val spoiler = LocalSpoilerFree.current
                     Row(verticalAlignment = Alignment.CenterVertically) {
-                        Txt((match.home.score ?: 0).toString(), digits(44.sp, homeTint, 0.5.sp), maxLines = 1)
+                        Txt(Spoiler.mask((match.home.score ?: 0).toString(), spoiler) ?: "-", digits(44.sp, homeTint, 0.5.sp), maxLines = 1)
                         Txt("  -  ", digits(28.sp, MaterialTheme.colorScheme.muted, 0.sp), maxLines = 1)
-                        Txt((match.away.score ?: 0).toString(), digits(44.sp, awayTint, 0.5.sp), maxLines = 1)
+                        Txt(Spoiler.mask((match.away.score ?: 0).toString(), spoiler) ?: "-", digits(44.sp, awayTint, 0.5.sp), maxLines = 1)
                     }
                 } else {
                     Txt(sportTime(match.start), digits(40.sp, MaterialTheme.colorScheme.onSurface, 1.sp), maxLines = 1)
                 }
                 Txt(
                     when {
-                        match.live -> match.clock.ifBlank { match.detail.ifBlank { "LIVE" } }.uppercase(Locale.US)
-                        match.finished -> "FULL TIME"
+                        match.live -> match.clock.ifBlank { match.detail }.ifBlank {
+                            stringResource(R.string.sports_live_title)
+                        }.uppercase(Locale.US)
+                        match.finished -> stringResource(R.string.sports_full_time)
                         else -> sportDay(match.start)
                     },
                     cond(15.sp, if (match.live) MaterialTheme.colorScheme.secondary else MaterialTheme.colorScheme.muted, 1.6.sp),
@@ -158,7 +164,7 @@ fun MatchSpotlight(
                 if (odds?.line != null || odds?.overUnder != null) {
                     Spacer(Modifier.height(4.dp))
                     Txt(
-                        listOfNotNull(odds.line, odds.overUnder?.let { "O/U $it" }).joinToString("  "),
+                        listOfNotNull(odds.line, odds.overUnder?.let { stringResource(R.string.sports_over_under, it) }).joinToString("  "),
                         cond(11.sp, MaterialTheme.colorScheme.primary, 1.2.sp),
                         maxLines = 1,
                     )
@@ -178,13 +184,12 @@ fun MatchSpotlight(
     }
 }
 
+@Composable
 private fun standingEdge(home: SportsFeed.Standing?, away: SportsFeed.Standing?): String? {
     if (home == null || away == null) return null
     val gap = home.points?.toIntOrNull()?.let { hp -> away.points?.toIntOrNull()?.let { kotlin.math.abs(hp - it) } }
-    return buildString {
-        append("#${home.rank} v #${away.rank}")
-        if (gap != null) append("  -  ${gap} pts gap")
-    }
+    val head = stringResource(R.string.sports_rank_versus, home.rank, away.rank)
+    return if (gap != null) head + stringResource(R.string.sports_pts_gap, gap) else head
 }
 
 /** One analyst point: a short label and a sentence. */
@@ -219,7 +224,7 @@ fun VerdictCard(match: SportsFeed.Match, board: SportsFeed.Board, modifier: Modi
         Row(verticalAlignment = Alignment.CenterVertically) {
             Box(Modifier.width(3.dp).height(14.dp).background(MaterialTheme.colorScheme.primary))
             Spacer(Modifier.width(8.dp))
-            Txt("ANALYST DESK", cond(16.sp, MaterialTheme.colorScheme.onSurface, 3.sp), maxLines = 1)
+            Txt(stringResource(R.string.sports_analyst_desk), cond(16.sp, MaterialTheme.colorScheme.onSurface, 3.sp), maxLines = 1)
             Spacer(Modifier.weight(1f))
             match.odds?.provider?.takeIf { it.isNotBlank() }?.let {
                 Txt(it.uppercase(Locale.US), cond(10.sp, MaterialTheme.colorScheme.muted, 1.4.sp), maxLines = 1)
@@ -231,16 +236,21 @@ fun VerdictCard(match: SportsFeed.Match, board: SportsFeed.Board, modifier: Modi
             Spacer(Modifier.height(8.dp))
             OddsBar(match.home.abbr, homeChance, match.away.abbr, awayChance, teamTint(match.home.color), teamTint(match.away.color, MaterialTheme.colorScheme.onSurfaceVariant))
         }
+        val form = formLabel(match.home.abbr, homeForm, match.away.abbr, awayForm)
+        val hr = standingRank(board, match.home.name)
+        val ar = standingRank(board, match.away.name)
+        val table = rankLabel(match.home.abbr, hr, match.away.abbr, ar)
+        val line = match.odds?.line ?: match.odds?.overUnder?.let { stringResource(R.string.sports_over_under, it) }
+        val market = line ?: if (homeChance != null) {
+            stringResource(R.string.sports_market_split, homeChance, awayChance ?: (100 - homeChance))
+        } else null
+        val formKey = stringResource(R.string.sports_form)
+        val tableKey = stringResource(R.string.sports_table)
+        val marketKey = stringResource(R.string.sports_market)
         val stats = buildList {
-            val form = formLabel(match.home.abbr, homeForm, match.away.abbr, awayForm)
-            if (form != null) add("FORM" to form)
-            val hr = standingRank(board, match.home.name)
-            val ar = standingRank(board, match.away.name)
-            val table = rankLabel(match.home.abbr, hr, match.away.abbr, ar)
-            if (table != null) add("TABLE" to table)
-            val line = match.odds?.line ?: match.odds?.overUnder?.let { "O/U $it" }
-            val market = line ?: if (homeChance != null) "$homeChance% / ${awayChance ?: (100 - homeChance)}%" else null
-            if (market != null) add("MARKET" to market)
+            if (form != null) add(formKey to form)
+            if (table != null) add(tableKey to table)
+            if (market != null) add(marketKey to market)
         }
         if (stats.isNotEmpty()) {
             Spacer(Modifier.height(8.dp))
@@ -254,19 +264,19 @@ fun VerdictCard(match: SportsFeed.Match, board: SportsFeed.Board, modifier: Modi
 @Composable
 private fun OddsBar(home: String, homePct: Int, away: String, awayPct: Int, homeColor: Color, awayColor: Color) {
     val total = (homePct + awayPct).coerceAtLeast(1)
-    val homeWeight = homePct.toFloat() / total
+    val homeWeight = (homePct.toFloat() / total).coerceIn(0.01f, 0.99f)
     Column(Modifier.fillMaxWidth()) {
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
             Txt("$home $homePct%", cond(12.sp, homeColor, 1.2.sp), maxLines = 1)
             Spacer(Modifier.weight(1f))
-            Txt("MARKET IMPLIED", cond(10.sp, MaterialTheme.colorScheme.muted, 1.4.sp), maxLines = 1)
+            Txt(stringResource(R.string.sports_market_implied), cond(10.sp, MaterialTheme.colorScheme.muted, 1.4.sp), maxLines = 1)
             Spacer(Modifier.weight(1f))
             Txt("$awayPct% $away", cond(12.sp, awayColor, 1.2.sp), maxLines = 1)
         }
         Spacer(Modifier.height(6.dp))
-        Row(Modifier.fillMaxWidth().height(8.dp).clip(RoundedCornerShape(4.dp))) {
+        Row(Modifier.fillMaxWidth().height(8.dp).clip(RoundedCornerShape(Radii.xs))) {
             Box(Modifier.weight(homeWeight).height(8.dp).background(homeColor))
-            Box(Modifier.weight(1f - homeWeight).height(8.dp).background(awayColor.copy(alpha = 0.7f)))
+            Box(Modifier.weight(1f - homeWeight).height(8.dp).background(awayColor.copy(alpha = awayColor.alpha * 0.7f)))
         }
     }
 }
@@ -284,17 +294,19 @@ private fun KeyStat(label: String, value: String, modifier: Modifier = Modifier)
     }
 }
 
+@Composable
 private fun formLabel(home: String, hp: Int?, away: String, ap: Int?): String? = when {
-    hp != null && ap != null -> "$home $hp/15  -  $away $ap/15"
-    hp != null -> "$home $hp/15"
-    ap != null -> "$away $ap/15"
+    hp != null && ap != null -> stringResource(R.string.sports_form_pair, home, hp, away, ap)
+    hp != null -> stringResource(R.string.sports_form_single, home, hp)
+    ap != null -> stringResource(R.string.sports_form_single, away, ap)
     else -> null
 }
 
+@Composable
 private fun rankLabel(home: String, hr: Int?, away: String, ar: Int?): String? = when {
-    hr != null && ar != null -> "$home #$hr  -  $away #$ar"
-    hr != null -> "$home #$hr"
-    ar != null -> "$away #$ar"
+    hr != null && ar != null -> stringResource(R.string.sports_rank_pair, home, hr, away, ar)
+    hr != null -> stringResource(R.string.sports_rank_single, home, hr)
+    ar != null -> stringResource(R.string.sports_rank_single, away, ar)
     else -> null
 }
 
@@ -324,19 +336,21 @@ fun H2HBlock(match: SportsFeed.Match, modifier: Modifier = Modifier) {
             Spacer(Modifier.width(8.dp))
             Txt(match.away.abbr.uppercase(Locale.US), cond(14.sp, teamTint(match.away.color, MaterialTheme.colorScheme.onSurfaceVariant), 1.sp), maxLines = 1)
             Spacer(Modifier.weight(1f))
-            Txt("LAST ${games.size} MEETINGS", cond(10.sp, MaterialTheme.colorScheme.muted, 1.4.sp), maxLines = 1)
+            Txt(stringResource(R.string.sports_last_meetings_upper, games.size), cond(10.sp, MaterialTheme.colorScheme.muted, 1.4.sp), maxLines = 1)
         }
         Spacer(Modifier.height(6.dp))
         games.forEach { r ->
             Row(Modifier.fillMaxWidth().padding(vertical = 2.dp), verticalAlignment = Alignment.CenterVertically) {
                 val c = when (r.outcome) { "W" -> MaterialTheme.colorScheme.secondary; "D" -> MaterialTheme.colorScheme.primary; "L" -> MaterialTheme.colorScheme.error; else -> MaterialTheme.colorScheme.muted }
-                Box(Modifier.size(20.dp).clip(RoundedCornerShape(4.dp)).background(c.copy(alpha = 0.22f)), contentAlignment = Alignment.Center) {
+                Box(Modifier.size(20.dp).clip(RoundedCornerShape(Radii.xs)).background(c.copy(alpha = 0.22f)), contentAlignment = Alignment.Center) {
                     Txt(r.outcome.ifBlank { "-" }, cond(11.sp, c, 0.sp), maxLines = 1)
                 }
                 Spacer(Modifier.width(10.dp))
-                Txt(r.score.ifBlank { "-" }, digits(15.sp, MaterialTheme.colorScheme.onSurface, 0.5.sp), maxLines = 1)
+                Txt(Spoiler.mask(r.score, LocalSpoilerFree.current) ?: "-", digits(15.sp, MaterialTheme.colorScheme.onSurface, 0.5.sp), maxLines = 1)
                 Spacer(Modifier.width(10.dp))
-                r.opponent?.takeIf { it.isNotBlank() }?.let { Txt("vs $it".uppercase(Locale.US), cond(12.sp, MaterialTheme.colorScheme.muted, 1.sp), maxLines = 1) }
+                r.opponent?.takeIf { it.isNotBlank() }?.let {
+                    Txt(stringResource(R.string.sports_vs_opponent, it).uppercase(Locale.US), cond(12.sp, MaterialTheme.colorScheme.muted, 1.sp), maxLines = 1)
+                }
                 Spacer(Modifier.weight(1f))
                 Txt(formatShortDate(r.date), cond(12.sp, MaterialTheme.colorScheme.muted, 1.sp), maxLines = 1)
             }
@@ -347,7 +361,7 @@ fun H2HBlock(match: SportsFeed.Match, modifier: Modifier = Modifier) {
 @Composable
 private fun H2HCount(n: Int, color: Color) {
     Box(
-        Modifier.size(28.dp).clip(RoundedCornerShape(6.dp)).background(color.copy(alpha = 0.18f)).border(1.dp, color.copy(alpha = 0.6f), RoundedCornerShape(6.dp)),
+        Modifier.size(28.dp).clip(RoundedCornerShape(Radii.xs)).background(color.copy(alpha = 0.18f)).border(1.dp, color.copy(alpha = 0.6f), RoundedCornerShape(Radii.xs)),
         contentAlignment = Alignment.Center,
     ) { Txt("$n", digits(14.sp, color, 0.5.sp), maxLines = 1) }
 }
@@ -368,6 +382,7 @@ fun DataFreshness(updated: Long, modifier: Modifier = Modifier) {
     // A page left open keeps a clock, so "just now" grows up on screen (M45).
     var now by remember { mutableLongStateOf(System.currentTimeMillis()) }
     LaunchedEffect(updated) {
+        now = System.currentTimeMillis()
         while (true) {
             delay(30_000)
             now = System.currentTimeMillis()
@@ -375,13 +390,18 @@ fun DataFreshness(updated: Long, modifier: Modifier = Modifier) {
     }
     val ageMin = ((now - updated) / 60_000L).coerceAtLeast(0)
     val label = when {
-        updated <= 0L -> "NO LIVE DATA"
-        ageMin < 1 -> "UPDATED JUST NOW"
-        ageMin == 1L -> "UPDATED 1 MIN AGO"
-        ageMin < 60 -> "UPDATED $ageMin MIN AGO"
-        else -> "UPDATED ${ageMin / 60}H AGO"
+        updated <= 0L -> stringResource(R.string.sports_no_live_data)
+        ageMin < 1 -> stringResource(R.string.sports_updated_just_now)
+        ageMin == 1L -> stringResource(R.string.sports_updated_one_min)
+        ageMin < 60 -> stringResource(R.string.sports_updated_min, ageMin.toInt())
+        else -> stringResource(R.string.sports_updated_hours, (ageMin / 60).toInt())
     }
-    Txt("$label  -  ESPN FEED", cond(10.sp, MaterialTheme.colorScheme.muted, 1.6.sp), maxLines = 1, modifier = modifier)
+    Txt(
+        stringResource(R.string.sports_espn_feed, label),
+        cond(10.sp, MaterialTheme.colorScheme.muted, 1.6.sp),
+        maxLines = 1,
+        modifier = modifier,
+    )
 }
 
 /** Team-vs-team stat comparison bars (boxscore). */
@@ -393,7 +413,7 @@ fun TeamStatsBars(match: SportsFeed.Match, modifier: Modifier = Modifier) {
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
             Txt(match.home.abbr.uppercase(Locale.US), cond(12.sp, teamTint(match.home.color), 1.2.sp), maxLines = 1)
             Spacer(Modifier.weight(1f))
-            Txt("TEAM STATS", cond(10.sp, MaterialTheme.colorScheme.muted, 1.6.sp), maxLines = 1)
+            Txt(stringResource(R.string.sports_team_stats), cond(10.sp, MaterialTheme.colorScheme.muted, 1.6.sp), maxLines = 1)
             Spacer(Modifier.weight(1f))
             Txt(match.away.abbr.uppercase(Locale.US), cond(12.sp, teamTint(match.away.color, MaterialTheme.colorScheme.onSurfaceVariant), 1.2.sp), maxLines = 1)
         }
@@ -405,10 +425,11 @@ fun TeamStatsBars(match: SportsFeed.Match, modifier: Modifier = Modifier) {
             Column {
                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                     Txt(stat.home.ifBlank { "-" }, digits(14.sp, MaterialTheme.colorScheme.onSurface, 0.4.sp), maxLines = 1, modifier = Modifier.width(54.dp))
-                    Box(Modifier.weight(1f).height(7.dp).clip(RoundedCornerShape(4.dp)).background(MaterialTheme.colorScheme.outlineVariant)) {
+                    val awayTint = teamTint(match.away.color, MaterialTheme.colorScheme.onSurfaceVariant)
+                    Box(Modifier.weight(1f).height(7.dp).clip(RoundedCornerShape(Radii.xs)).background(MaterialTheme.colorScheme.outlineVariant)) {
                         Row(Modifier.fillMaxWidth()) {
                             Box(Modifier.weight(hw).height(7.dp).background(teamTint(match.home.color)))
-                            Box(Modifier.weight(1f - hw).height(7.dp).background(teamTint(match.away.color, MaterialTheme.colorScheme.onSurfaceVariant).copy(alpha = 0.75f)))
+                            Box(Modifier.weight(1f - hw).height(7.dp).background(awayTint.copy(alpha = awayTint.alpha * 0.75f)))
                         }
                     }
                     Txt(stat.away.ifBlank { "-" }, digits(14.sp, MaterialTheme.colorScheme.onSurface, 0.4.sp), maxLines = 1, modifier = Modifier.width(54.dp), align = androidx.compose.ui.text.style.TextAlign.End)
@@ -429,9 +450,9 @@ fun WinProbabilityBar(match: SportsFeed.Match, modifier: Modifier = Modifier) {
     val draw = p.drawPct
     val total = (home + away + draw).takeIf { it > 0 } ?: return
     Column(modifier.fillMaxWidth()) {
-        Txt("WIN PROBABILITY", cond(10.sp, MaterialTheme.colorScheme.muted, 1.6.sp), maxLines = 1)
+        Txt(stringResource(R.string.sports_win_probability), cond(10.sp, MaterialTheme.colorScheme.muted, 1.6.sp), maxLines = 1)
         Spacer(Modifier.height(4.dp))
-        Row(Modifier.fillMaxWidth().height(10.dp).clip(RoundedCornerShape(5.dp))) {
+        Row(Modifier.fillMaxWidth().height(10.dp).clip(RoundedCornerShape(Radii.pill))) {
             Box(Modifier.weight((home / total).toFloat().coerceAtLeast(0.01f)).height(10.dp).background(teamTint(match.home.color)))
             if (draw > 0.5) Box(Modifier.weight((draw / total).toFloat().coerceAtLeast(0.01f)).height(10.dp).background(MaterialTheme.colorScheme.primary.copy(alpha = 0.6f)))
             Box(Modifier.weight((away / total).toFloat().coerceAtLeast(0.01f)).height(10.dp).background(teamTint(match.away.color, MaterialTheme.colorScheme.onSurfaceVariant)))
@@ -441,7 +462,7 @@ fun WinProbabilityBar(match: SportsFeed.Match, modifier: Modifier = Modifier) {
             Txt("${match.home.abbr} ${home.toInt()}%", cond(12.sp, teamTint(match.home.color), 1.sp), maxLines = 1)
             Spacer(Modifier.weight(1f))
             if (draw > 0.5) {
-                Txt("DRAW ${draw.toInt()}%", cond(11.sp, MaterialTheme.colorScheme.primary, 1.sp), maxLines = 1)
+                Txt(stringResource(R.string.sports_draw_percent, draw.toInt()), cond(11.sp, MaterialTheme.colorScheme.primary, 1.sp), maxLines = 1)
                 Spacer(Modifier.weight(1f))
             }
             Txt("${away.toInt()}% ${match.away.abbr}", cond(12.sp, teamTint(match.away.color, MaterialTheme.colorScheme.onSurfaceVariant), 1.sp), maxLines = 1)
@@ -464,7 +485,8 @@ fun KeyMoments(plays: List<SportsFeed.PlayEvent>, modifier: Modifier = Modifier)
                 }
                 Txt(play.text, body(14.sp, MaterialTheme.colorScheme.onSurfaceVariant), maxLines = 2, modifier = Modifier.weight(1f))
                 // Home first, as every other score on the page reads (H55).
-                val score = listOfNotNull(play.homeScore, play.awayScore).takeIf { it.size == 2 }?.joinToString("-")
+                val rawScore = listOfNotNull(play.homeScore, play.awayScore).takeIf { it.size == 2 }?.joinToString("-")
+                val score = Spoiler.mask(rawScore, LocalSpoilerFree.current)
                 if (score != null) {
                     Spacer(Modifier.width(6.dp))
                     Txt(score, digits(13.sp, MaterialTheme.colorScheme.onSurface, 0.4.sp), maxLines = 1)
@@ -478,10 +500,13 @@ fun KeyMoments(plays: List<SportsFeed.PlayEvent>, modifier: Modifier = Modifier)
 /** Game info: attendance, officials, weather. */
 @Composable
 fun GameInfoBlock(info: SportsFeed.GameInfo, modifier: Modifier = Modifier) {
+    val attendance = stringResource(R.string.sports_attendance)
+    val officials = stringResource(R.string.sports_officials)
+    val weather = stringResource(R.string.sports_weather_label)
     val rows = buildList {
-        info.attendance?.let { add("ATTENDANCE" to it) }
-        if (info.officials.isNotEmpty()) add("OFFICIALS" to info.officials.joinToString(", "))
-        info.weather?.let { add("WEATHER" to it) }
+        info.attendance?.let { add(attendance to it) }
+        if (info.officials.isNotEmpty()) add(officials to info.officials.joinToString(", "))
+        info.weather?.let { add(weather to it) }
     }
     if (rows.isEmpty()) return
     Column(modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -535,11 +560,11 @@ fun ShotChart(match: SportsFeed.Match, modifier: Modifier = Modifier) {
     val awayColor = teamTint(match.away.color, MaterialTheme.colorScheme.onSurfaceVariant)
     Column(modifier.fillMaxWidth()) {
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-            LegendDot(homeColor, "${match.home.abbr} SHOTS")
+            LegendDot(homeColor, stringResource(R.string.sports_shots_legend, match.home.abbr))
             Spacer(Modifier.width(14.dp))
-            LegendDot(awayColor, "${match.away.abbr} SHOTS")
+            LegendDot(awayColor, stringResource(R.string.sports_shots_legend, match.away.abbr))
             Spacer(Modifier.weight(1f))
-            Txt("${shots.size} EVENTS", cond(10.sp, MaterialTheme.colorScheme.muted, 1.4.sp), maxLines = 1)
+            Txt(stringResource(R.string.sports_events_count, shots.size), cond(10.sp, MaterialTheme.colorScheme.muted, 1.4.sp), maxLines = 1)
         }
         Spacer(Modifier.height(8.dp))
         Box(
@@ -609,6 +634,7 @@ fun StandingsTable(
     highlight: Set<String> = emptySet(),
 ) {
     val withDraws = rows.any { !it.draws.isNullOrBlank() }
+    // Column keys stay stable English codes; only the header text is a resource.
     val columns = buildList {
         add("P"); add("W")
         if (withDraws) add("D")
@@ -616,11 +642,15 @@ fun StandingsTable(
     }
     Column(modifier.fillMaxWidth()) {
         Row(Modifier.fillMaxWidth().padding(bottom = 4.dp), verticalAlignment = Alignment.CenterVertically) {
-            Box(Modifier.width(36.dp)) { Txt("#", cond(13.sp, MaterialTheme.colorScheme.muted, 1.5.sp), maxLines = 1) }
-            Box(Modifier.weight(1f)) { Txt("TEAM", cond(13.sp, MaterialTheme.colorScheme.muted, 1.5.sp), maxLines = 1) }
-            columns.forEach { label ->
-                Box(Modifier.width(statWidth(label)), contentAlignment = Alignment.CenterEnd) {
-                    Txt(label, cond(13.sp, if (label == "PTS") MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.muted, 1.5.sp), maxLines = 1)
+            Box(Modifier.width(36.dp)) { Txt(stringResource(R.string.sports_col_rank), cond(13.sp, MaterialTheme.colorScheme.muted, 1.5.sp), maxLines = 1) }
+            Box(Modifier.weight(1f)) { Txt(stringResource(R.string.sports_col_team), cond(13.sp, MaterialTheme.colorScheme.muted, 1.5.sp), maxLines = 1) }
+            columns.forEach { key ->
+                Box(Modifier.width(statWidth(key)), contentAlignment = Alignment.CenterEnd) {
+                    Txt(
+                        stringResource(statHeader(key)),
+                        cond(13.sp, if (key == "PTS") MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.muted, 1.5.sp),
+                        maxLines = 1,
+                    )
                 }
             }
         }
@@ -681,11 +711,22 @@ private fun statWidth(label: String): Dp = when (label) {
     else -> 42.dp
 }
 
+/** Header text for a standings column key. */
+private fun statHeader(key: String): Int = when (key) {
+    "P" -> R.string.sports_col_played
+    "W" -> R.string.sports_col_won
+    "D" -> R.string.sports_col_drawn
+    "L" -> R.string.sports_col_lost
+    "+/-" -> R.string.sports_col_diff
+    else -> R.string.sports_col_points
+}
+
 /** Leaders for the featured match: who to watch and what they do. */
 @Composable
-fun PlayersStrip(players: List<SportsFeed.Player>, modifier: Modifier = Modifier) {
+fun PlayersStrip(players: List<SportsFeed.Player>, modifier: Modifier = Modifier, columns: Int = 3) {
+    val cols = columns.coerceAtLeast(1)
     Column(modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-        players.take(6).chunked(3).forEach { row ->
+        players.take(6).chunked(cols).forEach { row ->
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 row.forEach { player ->
                     Row(
@@ -712,7 +753,7 @@ fun PlayersStrip(players: List<SportsFeed.Player>, modifier: Modifier = Modifier
                         }
                     }
                 }
-                repeat(3 - row.size) { Spacer(Modifier.weight(1f)) }
+                repeat(cols - row.size) { Spacer(Modifier.weight(1f)) }
             }
         }
     }

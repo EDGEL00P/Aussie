@@ -55,8 +55,19 @@ object TubePoToken {
             // A real token is one base64 word. Anything else, or any error, is no token.
             if (!TOKEN.matches(value)) return@withContext null
             val expiresAt = runCatching { Instant.parse(root.str("expiresAt")).toEpochMilli() }.getOrNull()
-            if (expiresAt != null && expiresAt > System.currentTimeMillis()) cache[binding] = value to expiresAt
+            val now = System.currentTimeMillis()
+            if (expiresAt != null && expiresAt > now) {
+                if (cache.size >= MAX_CACHE_ENTRIES) {
+                    cache.entries.removeIf { it.value.second <= now }
+                    if (cache.size >= MAX_CACHE_ENTRIES) cache.clear()
+                }
+                cache[binding] = value to expiresAt
+            }
             Token(value)
+        }
+
+        private companion object {
+            const val MAX_CACHE_ENTRIES = 128
         }
     }
 

@@ -20,6 +20,7 @@ import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
@@ -30,10 +31,13 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
@@ -54,10 +58,13 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import androidx.compose.ui.res.stringResource
+import com.aussie.tv.R
 import com.aussie.tv.data.Forecast
 import com.aussie.tv.data.Net
 import com.aussie.tv.data.WeatherRepository
 import com.aussie.tv.data.attempt
+import kotlinx.coroutines.async
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -94,8 +101,6 @@ private val RADAR_SHAPE = RoundedCornerShape(Radii.xl)
  */
 @Composable
 fun RadarOverlay(forecast: Forecast, clock24: Boolean = true, onClose: () -> Unit) {
-    // Under an active player: draw nothing so the Android Dialog window never covers video.
-    if (LocalPlayerActive.current) return
     var radar by remember { mutableStateOf<WeatherRepository.Radar?>(null) }
     var loading by remember { mutableStateOf(true) }
     var error by remember { mutableStateOf<String?>(null) }
@@ -104,8 +109,11 @@ fun RadarOverlay(forecast: Forecast, clock24: Boolean = true, onClose: () -> Uni
     var playing by remember { mutableStateOf(false) }
     var zoom by remember { mutableIntStateOf(9) }
     var satellite by remember { mutableStateOf(false) }
+    val backFocus = remember { FocusRequester() }
+    // Under an active player: keep remembered radar state, pause effects and draw nothing.
+    if (LocalPlayerActive.current) return
 
-    BackHandler(enabled = !LocalPlayerActive.current) { onClose() }
+    BackHandler { onClose() }
 
     LaunchedEffect(attempt) {
         val first = radar == null
@@ -145,6 +153,10 @@ fun RadarOverlay(forecast: Forecast, clock24: Boolean = true, onClose: () -> Uni
     val radarHost = radar?.host.orEmpty()
     // Radar is drawn from the zoom 7 tile, viewport-clipped on Canvas so deep zoom never overflows Constraints.
     val radarZoom = zoom.coerceAtMost(RADAR_MAX_ZOOM)
+    LaunchedEffect(Unit) {
+        delay(100)
+        runCatching { backFocus.requestFocus() }
+    }
 
     Dialog(
         onDismissRequest = onClose,
@@ -162,7 +174,7 @@ fun RadarOverlay(forecast: Forecast, clock24: Boolean = true, onClose: () -> Uni
                     .weight(1f)
                     .fillMaxHeight()
                     .clip(RADAR_SHAPE)
-                    .background(Color(0xFF0D1218))
+                    .background(MaterialTheme.colorScheme.surfaceContainerLowest)
                     .border(1.dp, MaterialTheme.colorScheme.outlineVariant, RADAR_SHAPE),
             ) {
                 if (forecast.lat != 0.0 || forecast.lon != 0.0) {
@@ -179,7 +191,7 @@ fun RadarOverlay(forecast: Forecast, clock24: Boolean = true, onClose: () -> Uni
                     Box(
                         Modifier
                             .fillMaxSize()
-                            .background(Color.Black.copy(alpha = if (satellite) 0.12f else 0.16f))
+                            .background(MaterialTheme.colorScheme.scrim.copy(alpha = if (satellite) 0.12f else 0.16f))
                     )
                     if (frame != null) {
                         RadarTiles(
@@ -192,7 +204,14 @@ fun RadarOverlay(forecast: Forecast, clock24: Boolean = true, onClose: () -> Uni
                         ) { x, y -> frame.tileUrl(radarZoom, x, y, radarHost) }
                     }
                     Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                        GlyphIcon(Glyph.MyLocation, 22.dp, MaterialTheme.colorScheme.onSurface.copy(alpha = 0.9f))
+                        Box(
+                            Modifier
+                                .clip(CircleShape)
+                                .background(MaterialTheme.colorScheme.scrim.copy(alpha = 0.65f))
+                                .padding(4.dp),
+                        ) {
+                            GlyphIcon(Glyph.MyLocation, 22.dp, MaterialTheme.colorScheme.onSurface)
+                        }
                     }
                 } else {
                     Txt(
@@ -229,13 +248,13 @@ fun RadarOverlay(forecast: Forecast, clock24: Boolean = true, onClose: () -> Uni
                     )
                     Spacer(Modifier.height(2.dp))
                     Txt(
-                        "MAP (c) OPENSTREETMAP CONTRIBUTORS   IMAGERY (c) ESRI",
-                        slab(7.sp, MaterialTheme.colorScheme.onSurface.copy(alpha = 0.6f), 1.1.sp),
+                        stringResource(R.string.weather_radar_map_attribution),
+                        labelCaps(11.sp, MaterialTheme.colorScheme.onSurface.copy(alpha = 0.6f), 1.1.sp),
                         maxLines = 1,
                     )
                     Txt(
-                        "WEATHER DATA BY RAINVIEWER.COM",
-                        slab(7.sp, MaterialTheme.colorScheme.onSurface.copy(alpha = 0.6f), 1.1.sp),
+                        stringResource(R.string.weather_radar_data_attribution),
+                        labelCaps(11.sp, MaterialTheme.colorScheme.onSurface.copy(alpha = 0.6f), 1.1.sp),
                         maxLines = 1,
                     )
                 }
@@ -244,21 +263,21 @@ fun RadarOverlay(forecast: Forecast, clock24: Boolean = true, onClose: () -> Uni
             Column(Modifier.width(250.dp).fillMaxHeight()) {
                 // The radar picture covers every kind of precipitation, so the
                 // title does not name rain alone.
-                Txt("PRECIP RADAR", display(28.sp, MaterialTheme.colorScheme.onSurface, 1.sp), maxLines = 1)
+                Txt(stringResource(R.string.weather_radar_title), display(28.sp, MaterialTheme.colorScheme.onSurface, 1.sp), maxLines = 1)
                 Spacer(Modifier.height(2.dp))
                 Txt(
                     forecast.region.uppercase().take(28),
-                    slab(8.sp, MaterialTheme.colorScheme.onSurface.copy(alpha = 0.7f), 1.2.sp),
+                    labelCaps(10.sp, MaterialTheme.colorScheme.onSurface.copy(alpha = 0.7f), 1.2.sp),
                     maxLines = 1,
                 )
                 Spacer(Modifier.weight(1f))
 
                 when {
-                    loading -> Txt("Loading radar...", cond(12.sp, MaterialTheme.colorScheme.primary, 2.sp), maxLines = 1)
+                    loading -> Txt(stringResource(R.string.weather_radar_loading), cond(12.sp, MaterialTheme.colorScheme.primary, 2.sp), maxLines = 1)
                     error != null -> {
                         Txt(error ?: "", body(14.sp, MaterialTheme.colorScheme.error), maxLines = 3)
                         Spacer(Modifier.height(Space.xs))
-                        GhostButton("Try again", { attempt++ }, glyph = Glyph.Refresh)
+                        GhostButton(stringResource(R.string.action_try_again), { attempt++ }, glyph = Glyph.Refresh)
                     }
                     else -> {
                         Txt(
@@ -267,8 +286,8 @@ fun RadarOverlay(forecast: Forecast, clock24: Boolean = true, onClose: () -> Uni
                             maxLines = 1,
                         )
                         Txt(
-                            if (frame?.nowcast == true) "FORECAST" else "OBSERVED",
-                            slab(8.sp, MaterialTheme.colorScheme.onSurface.copy(alpha = 0.6f), 1.4.sp),
+                            if (frame?.nowcast == true) stringResource(R.string.weather_radar_forecast) else stringResource(R.string.weather_radar_observed),
+                            labelCaps(10.sp, MaterialTheme.colorScheme.onSurface.copy(alpha = 0.6f), 1.4.sp),
                             maxLines = 1,
                         )
                         Spacer(Modifier.height(Space.xs))
@@ -286,7 +305,7 @@ fun RadarOverlay(forecast: Forecast, clock24: Boolean = true, onClose: () -> Uni
                         Spacer(Modifier.height(Space.xxs))
                         Txt(
                             if (playing) "PLAYING  -  OK TO PAUSE" else "OK TO PLAY  -  LEFT/RIGHT TO STEP",
-                            slab(7.sp, MaterialTheme.colorScheme.muted, 1.1.sp),
+                            labelCaps(11.sp, MaterialTheme.colorScheme.muted, 1.1.sp),
                             maxLines = 1,
                         )
                     }
@@ -306,7 +325,7 @@ fun RadarOverlay(forecast: Forecast, clock24: Boolean = true, onClose: () -> Uni
                 Spacer(Modifier.height(Space.xs))
                 Legend()
                 Spacer(Modifier.height(Overlay.gap))
-                BackButton(onClose)
+                BackButton(onClose, Modifier.focusRequester(backFocus))
             }
         }
     }
@@ -332,6 +351,8 @@ private fun FrameStrip(
                 }
             },
         shape = RoundedCornerShape(Radii.md),
+        focusBorder = MaterialTheme.colorScheme.focus,
+        scaleTo = FocusScale.row,
         onClick = onTogglePlay,
     ) {
         Row(
@@ -351,7 +372,7 @@ private fun FrameStrip(
                                 item.nowcast -> MaterialTheme.colorScheme.primary.copy(alpha = 0.42f)
                                 else -> MaterialTheme.colorScheme.onSurface.copy(alpha = 0.28f)
                             },
-                            RoundedCornerShape(2.dp),
+                            RoundedCornerShape(Radii.pill),
                         )
                 )
             }
@@ -362,7 +383,7 @@ private fun FrameStrip(
 @Composable
 private fun Legend() {
     Column {
-        Txt("PRECIP", slab(7.sp, MaterialTheme.colorScheme.onSurface.copy(alpha = 0.6f), 1.2.sp), maxLines = 1)
+        Txt(stringResource(R.string.radar_precip), labelCaps(11.sp, MaterialTheme.colorScheme.onSurface.copy(alpha = 0.6f), 1.2.sp), maxLines = 1)
         Spacer(Modifier.height(4.dp))
         Box(
             Modifier
@@ -372,19 +393,19 @@ private fun Legend() {
                 .background(
                     Brush.horizontalGradient(
                         listOf(
-                            Color(0xFF3B7DD8),
-                            Color(0xFF3FBFA0),
-                            Color(0xFFF2CE4B),
-                            Color(0xFFE8573F),
-                            Color(0xFFB03AA8),
+                            RadarLight,
+                            RadarModerate,
+                            RadarHeavy,
+                            RadarStorm,
+                            RadarExtreme,
                         )
                     )
                 )
         )
         Spacer(Modifier.height(3.dp))
         Row {
-            Txt("LIGHT", slab(6.sp, MaterialTheme.colorScheme.muted, 1.sp), Modifier.weight(1f), maxLines = 1)
-            Txt("HEAVY", slab(6.sp, MaterialTheme.colorScheme.muted, 1.sp), maxLines = 1)
+            Txt(stringResource(R.string.radar_light), labelCaps(11.sp, MaterialTheme.colorScheme.muted, 1.sp), Modifier.weight(1f), maxLines = 1)
+            Txt(stringResource(R.string.radar_heavy), labelCaps(11.sp, MaterialTheme.colorScheme.muted, 1.sp), maxLines = 1)
         }
     }
 }
@@ -470,11 +491,14 @@ private fun RadarTiles(
             }
         }
         val bitmaps = remember { mutableStateMapOf<String, ImageBitmap>() }
+        val fetchScope = rememberCoroutineScope()
         val urls = specs.map { it.third }
         LaunchedEffect(urls) {
             for (tileUrl in urls) {
                 tileMemory.get(tileUrl)?.let { bitmaps[tileUrl] = it; continue }
-                launch {
+                // Launch in fetchScope (not LaunchedEffect(urls)) so 800ms animation ticks
+                // never cancel in-flight RainViewer tile downloads before they complete.
+                fetchScope.launch {
                     val loaded = loadTile(context, tileUrl)
                     if (loaded != null) bitmaps[tileUrl] = loaded
                 }
@@ -543,7 +567,7 @@ private fun Tile(url: String, fallback: String?, modifier: Modifier) {
             contentScale = ContentScale.Crop,
         )
     } else {
-        Box(modifier.background(Color(0xFF10161C)))
+        Box(modifier.background(RadarEmpty))
     }
 }
 
@@ -564,7 +588,25 @@ private fun pruneDiskTiles(dir: File) {
     }
 }
 
-private suspend fun loadTile(context: android.content.Context, url: String): ImageBitmap? =
+private val tileInFlight = java.util.concurrent.ConcurrentHashMap<String, kotlinx.coroutines.Deferred<ImageBitmap?>>()
+private val tileFetchScope = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.SupervisorJob() + Dispatchers.IO)
+
+private suspend fun loadTile(context: android.content.Context, url: String): ImageBitmap? {
+    tileMemory.get(url)?.let { return it }
+    val appCtx = context.applicationContext
+    val deferred = tileInFlight.computeIfAbsent(url) {
+        tileFetchScope.async {
+            try {
+                loadTileOnce(appCtx, url)
+            } finally {
+                tileInFlight.remove(url)
+            }
+        }
+    }
+    return deferred.await()
+}
+
+private suspend fun loadTileOnce(context: android.content.Context, url: String): ImageBitmap? =
     withContext(Dispatchers.IO) {
         tileMemory.get(url)?.let { return@withContext it }
         val dir = File(context.cacheDir, "map-tiles")
@@ -573,16 +615,19 @@ private suspend fun loadTile(context: android.content.Context, url: String): Ima
         val bytes = (if (fromDisk) runCatching { file.readBytes() }.getOrNull() else null)
             ?: attempt {
                 Net.bytes(url, mapOf("User-Agent" to TILE_UA), timeoutMs = 12_000).also { data ->
+                    var tmp: File? = null
                     runCatching {
                         dir.mkdirs()
-                        val tmp = File(dir, file.name + ".tmp")
-                        tmp.writeBytes(data)
-                        if (!tmp.renameTo(file)) {
-                            file.delete()
-                            tmp.renameTo(file)
+                        val created = File.createTempFile(file.name, ".tmp", dir)
+                        tmp = created
+                        created.writeBytes(data)
+                        if (!created.renameTo(file)) {
+                            created.delete()
+                        } else {
+                            tmp = null
                         }
                         pruneDiskTiles(dir)
-                    }
+                    }.also { runCatching { tmp?.delete() } }
                 }
             }.getOrNull()
             ?: return@withContext null

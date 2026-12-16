@@ -12,6 +12,8 @@ data class TraktItem(
     val mediaType: String, // "movie" or "show"
     val overview: String = "",
     val thumb: String? = null,
+    val imdbId: String? = null,
+    val tmdbId: Int? = null,
 )
 
 data class TraktCalendarEntry(
@@ -35,11 +37,11 @@ object TraktRepository {
     fun hasToken(prefs: Prefs): Boolean = prefs.traktClientId.isNotBlank() && prefs.traktAccessToken.isNotBlank()
 
     suspend fun watchlistMovies(prefs: Prefs): List<TraktItem> = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
-        parseList(Net.get("$BASE/users/me/watchlist/movies", headers(prefs)))
+        parseList(Net.get("$BASE/users/me/watchlist/movies?page=1&limit=250", headers(prefs)))
     }
 
     suspend fun watchlistShows(prefs: Prefs): List<TraktItem> = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
-        parseList(Net.get("$BASE/users/me/watchlist/shows", headers(prefs)))
+        parseList(Net.get("$BASE/users/me/watchlist/shows?page=1&limit=250", headers(prefs)))
     }
 
     suspend fun recommendationsMovies(prefs: Prefs): List<TraktItem> = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
@@ -63,7 +65,7 @@ object TraktRepository {
                 TraktCalendarEntry(
                     title = show.optString("title", "Untitled"),
                     episode = ep?.let { "S${it.optInt("season")}E${it.optInt("number")}" } ?: "",
-                    airDate = o.optString("first_aired").take(10),
+                    airDate = o.strOrNull("first_aired")?.take(10).orEmpty(),
                 )
             )
         }
@@ -79,13 +81,16 @@ object TraktRepository {
             val show = o.optJSONObject("show")
             val src = movie ?: show ?: continue
             val type = if (movie != null) "movie" else "show"
+            val ids = src.optJSONObject("ids")
             out.add(
                 TraktItem(
-                    id = src.optJSONObject("ids")?.optString("trakt").orEmpty(),
-                    title = src.optString("title", "Untitled"),
+                    id = ids?.str("trakt").orEmpty(),
+                    title = src.str("title").ifBlank { "Untitled" },
                     year = src.optInt("year"),
                     mediaType = type,
-                    overview = src.optString("overview"),
+                    overview = src.str("overview"),
+                    imdbId = ids?.strOrNull("imdb")?.takeIf { it.startsWith("tt") },
+                    tmdbId = ids?.optInt("tmdb")?.takeIf { it > 0 },
                 )
             )
         }

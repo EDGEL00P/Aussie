@@ -34,8 +34,10 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.aussie.tv.R
 import com.aussie.tv.data.AppsRepository
 import com.aussie.tv.data.Channel
 import com.aussie.tv.data.MovieDetail
@@ -64,24 +66,35 @@ data class OdCard(
 internal fun trailerUrl(raw: String?): String? {
     val value = raw?.trim().orEmpty()
     if (value.isBlank()) return null
-    return if (value.startsWith("http")) value else "https://www.youtube.com/watch?v=$value"
+    return if (value.startsWith("http://", ignoreCase = true) || value.startsWith("https://", ignoreCase = true)) {
+        value
+    } else {
+        "https://www.youtube.com/watch?v=$value"
+    }
 }
 
 private val TRAILER_ID = Regex("""[A-Za-z0-9_-]{6,}""")
-private val TRAILER_IN_URL = Regex("""(?:[?&]v=|youtu\.be/|/embed/|/shorts/|/live/)([A-Za-z0-9_-]{6,})""")
+private val TRAILER_IN_URL = Regex("""(?:[?&]v=|youtu\.be/|/embed/|/shorts/|/live/|/v/)([A-Za-z0-9_-]{6,})""")
 
 /** "abc123", "https://youtu.be/abc123" or "...watch?v=abc123" to the video id; null for any other site. */
 internal fun trailerId(raw: String?): String? {
     val value = raw?.trim().orEmpty()
     if (value.isBlank()) return null
-    if (!value.startsWith("http", ignoreCase = true)) return value.takeIf { TRAILER_ID.matches(it) }
+    if (!value.startsWith("http://", ignoreCase = true) && !value.startsWith("https://", ignoreCase = true)) {
+        return value.takeIf { TRAILER_ID.matches(it) }
+    }
     return TRAILER_IN_URL.find(value)?.groupValues?.get(1)
 }
 
-/** YouTube's TV app, else a browser, else AUSSIE's own player: the button never does nothing (L12). */
+/** Plays in-app first when [onTrailer] is provided (keeps trailers transient and isolated), else YouTube app. */
 internal fun watchTrailer(context: android.content.Context, trailer: String?, onTrailer: (String) -> Unit) {
     val url = trailerUrl(trailer) ?: return
-    if (!AppsRepository.openYouTube(context, url)) trailerId(url)?.let(onTrailer)
+    val id = trailerId(url)
+    if (id != null) {
+        onTrailer(id)
+    } else {
+        AppsRepository.openYouTube(context, url)
+    }
 }
 
 private fun runtime(seconds: Long): String {
@@ -127,7 +140,8 @@ fun MovieDetailDialog(
     val favourite = version >= 0 && store.isFavourite(movie.id)
     val saved = playback.position(movie.id)
     val total = playback.duration(movie.id)
-    val canResume = prefs.resumeEnabled && saved > 5_000L && (total <= 0L || saved < total - 10_000L)
+    val canResume = prefs.resumeEnabled && saved > 5_000L && !playback.watched(movie.id) &&
+        (total <= 0L || saved < total - 10_000L)
     val info = detail
 
     fun start(fromStart: Boolean) {
@@ -181,7 +195,7 @@ fun MovieDetailDialog(
                         (info?.rating ?: movie.rating)?.let { "$it" },
                         movie.group.uppercase(),
                     ).joinToString(" - ")
-                    Txt(meta, slab(11.sp, MaterialTheme.colorScheme.primary, 2.sp), maxLines = 1)
+                    Txt(meta, labelCaps(11.sp, MaterialTheme.colorScheme.primary, 2.sp), maxLines = 1)
                     info?.genre?.takeIf { it.isNotBlank() }?.let {
                         Spacer(Modifier.height(4.dp))
                         Txt(it, cond(12.sp, MaterialTheme.colorScheme.secondary, 1.2.sp), maxLines = 1)
@@ -191,43 +205,43 @@ fun MovieDetailDialog(
                         when {
                             loading -> "Loading details..."
                             info?.plot.isNullOrBlank() -> "No synopsis available."
-                            else -> info!!.plot
+                            else -> info.plot.orEmpty()
                         },
                         body(17.sp, MaterialTheme.colorScheme.onSurfaceVariant),
                         maxLines = 5,
                     )
                     info?.cast?.takeIf { it.isNotBlank() }?.let {
                         Spacer(Modifier.height(6.dp))
-                        Txt("Cast: $it", body(14.sp, MaterialTheme.colorScheme.muted), maxLines = 2)
+                        Txt(stringResource(R.string.od_cast, it), body(14.sp, MaterialTheme.colorScheme.muted), maxLines = 2)
                     }
                     info?.director?.takeIf { it.isNotBlank() }?.let {
-                        Txt("Directed by $it", body(14.sp, MaterialTheme.colorScheme.muted), maxLines = 1)
+                        Txt(stringResource(R.string.od_directed_by, it), body(14.sp, MaterialTheme.colorScheme.muted), maxLines = 1)
                     }
                     if (canResume) {
                         Spacer(Modifier.height(6.dp))
                         Txt(
                             "Resume from ${durationLabel(saved / 1000)}" +
                                 (if (total > 0) " of ${durationLabel(total / 1000)}" else ""),
-                            slab(11.sp, MaterialTheme.colorScheme.primary, 2.sp),
+                            labelCaps(11.sp, MaterialTheme.colorScheme.primary, 2.sp),
                             maxLines = 1,
                         )
                     }
                     Spacer(Modifier.height(14.dp))
                     Row(
-                        Modifier.horizontalScroll(rememberScrollState()),
+                        Modifier.horizontalScroll(rememberScrollState()).padding(horizontal = Space.xs, vertical = Space.xxs),
                         horizontalArrangement = Arrangement.spacedBy(10.dp),
                     ) {
                         if (canResume) {
-                            PrimaryButton("Resume", { start(false) }, glyph = Glyph.Play)
-                            GhostButton("Start over", { start(true) }, glyph = Glyph.Restart)
+                            PrimaryButton(stringResource(R.string.od_resume), { start(false) }, glyph = Glyph.Play)
+                            GhostButton(stringResource(R.string.od_start_over), { start(true) }, glyph = Glyph.Restart)
                         } else {
-                            PrimaryButton("Play", { start(false) }, glyph = Glyph.Play)
+                            PrimaryButton(stringResource(R.string.od_play), { start(false) }, glyph = Glyph.Play)
                         }
-                        GhostButton("Favourite", { store.toggleFavourite(movie.id) }, glyph = if (favourite) Glyph.Heart else Glyph.HeartOutline)
+                        GhostButton(stringResource(R.string.od_favourite), { store.toggleFavourite(movie.id) }, glyph = if (favourite) Glyph.Heart else Glyph.HeartOutline)
                         // A provider title can also be played from the cloud (H16).
-                        if (canFindStreams) GhostButton("Find streams", onFindStreams, glyph = Glyph.Search)
+                        if (canFindStreams) GhostButton(stringResource(R.string.od_find_streams), onFindStreams, glyph = Glyph.Search)
                         if (trailerUrl(info?.trailer) != null) {
-                            GhostButton("Watch trailer", { watchTrailer(context, info?.trailer, onTrailer) }, glyph = Glyph.Broadcast)
+                            GhostButton(stringResource(R.string.od_watch_trailer), { watchTrailer(context, info?.trailer, onTrailer) }, glyph = Glyph.Broadcast)
                         }
                         BackButton(onDismiss)
                     }
@@ -265,6 +279,8 @@ fun SeriesDetailDialog(
     store: OnDemandStore,
     playback: PlaybackStore,
     onPlay: (PlayRequest, List<PlayRequest>) -> Unit,
+    /** Opens StreamFinder for this show (H16). */
+    onFindStreams: (() -> Unit)? = null,
     /** Plays the trailer in AUSSIE's own player when YouTube and a browser are both missing (L12). */
     onTrailer: (String) -> Unit = {},
     onDismiss: () -> Unit,
@@ -329,28 +345,31 @@ fun SeriesDetailDialog(
                             info.rating?.let { "$it" },
                             info.group.uppercase(),
                         ).joinToString(" - ")
-                        Txt(meta, slab(11.sp, MaterialTheme.colorScheme.primary, 2.sp), maxLines = 1)
+                        Txt(meta, labelCaps(11.sp, MaterialTheme.colorScheme.primary, 2.sp), maxLines = 1)
                         if (info.genre.isNotBlank()) Txt(info.genre, cond(12.sp, MaterialTheme.colorScheme.secondary, 1.2.sp), maxLines = 1)
                         Spacer(Modifier.height(4.dp))
-                        Txt(info.plot.ifBlank { "No synopsis yet." }, body(15.sp, MaterialTheme.colorScheme.onSurfaceVariant), maxLines = 3)
-                        if (info.cast.isNotBlank()) Txt("CAST: ${info.cast}", body(13.sp, MaterialTheme.colorScheme.muted), maxLines = 1)
+                        Txt(info.plot.ifBlank { stringResource(R.string.od_no_synopsis) }, body(15.sp, MaterialTheme.colorScheme.onSurfaceVariant), maxLines = 3)
+                        if (info.cast.isNotBlank()) Txt(stringResource(R.string.od_cast_label, info.cast), body(13.sp, MaterialTheme.colorScheme.muted), maxLines = 1)
                         Spacer(Modifier.height(8.dp))
                         Row(
-                            Modifier.horizontalScroll(rememberScrollState()),
+                            Modifier.horizontalScroll(rememberScrollState()).padding(horizontal = Space.xs, vertical = Space.xxs),
                             horizontalArrangement = Arrangement.spacedBy(10.dp),
                         ) {
                             if (next != null) {
                                 val started = playback.position(next.key) > 5_000L ||
-                                    loaded?.allEpisodes.orEmpty().any { playback.watched(it.key) }
+                                    loaded.allEpisodes.orEmpty().any { playback.watched(it.key) }
                                 PrimaryButton(
                                     "${if (started) "resume" else "play"} ${next.label}",
                                     { play(next) },
                                     glyph = Glyph.Play,
                                 )
                             }
-                            GhostButton("favourite", { store.toggleFavourite(show.id) }, glyph = if (favourite) Glyph.Heart else Glyph.HeartOutline)
+                            GhostButton(stringResource(R.string.od_favourite), { store.toggleFavourite(show.id) }, glyph = if (favourite) Glyph.Heart else Glyph.HeartOutline)
+                            if (onFindStreams != null) {
+                                GhostButton(stringResource(R.string.od_find_streams), onFindStreams, glyph = Glyph.Search)
+                            }
                             if (trailerUrl(loaded?.trailer) != null) {
-                                GhostButton("watch trailer", { watchTrailer(context, loaded?.trailer, onTrailer) }, glyph = Glyph.Broadcast)
+                                GhostButton(stringResource(R.string.od_watch_trailer), { watchTrailer(context, loaded?.trailer, onTrailer) }, glyph = Glyph.Broadcast)
                             }
                             BackButton(onDismiss)
                         }
@@ -365,27 +384,44 @@ fun SeriesDetailDialog(
                             modifier = Modifier.weight(1f),
                             maxLines = 2,
                         )
-                        GhostButton("Try again", { attempt++ }, glyph = Glyph.Refresh)
+                        GhostButton(stringResource(R.string.action_try_again), { attempt++ }, glyph = Glyph.Refresh)
                     }
-                    loaded == null -> Txt("Loading episodes...", cond(12.sp, MaterialTheme.colorScheme.primary, 2.sp), maxLines = 1)
-                    loaded.seasons.isEmpty() -> Txt("No episodes are available yet.", body(16.sp, MaterialTheme.colorScheme.onSurfaceVariant))
+                    loaded == null -> Txt(stringResource(R.string.episodes_loading), cond(12.sp, MaterialTheme.colorScheme.primary, 2.sp), maxLines = 1)
+                    loaded.seasons.isEmpty() -> Txt(stringResource(R.string.episodes_none), body(16.sp, MaterialTheme.colorScheme.onSurfaceVariant))
                     else -> {
-                        LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp), contentPadding = PaddingValues(4.dp)) {
+                        LazyRow(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            contentPadding = PaddingValues(horizontal = Space.xs, vertical = Space.xxs),
+                        ) {
                             items(loaded.seasons.keys.toList(), key = { it }, contentType = { "season" }) { number ->
                                 val active = number == season
+                                var focused by remember(number) { mutableStateOf(false) }
                                 Focusable(
                                     modifier = Modifier.height(40.dp),
                                     shape = RoundedCornerShape(Radii.xs),
-                                    baseBorder = if (active) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant,
-                                    focusBorder = MaterialTheme.colorScheme.onSurface,
-                                    background = if (active) MaterialTheme.colorScheme.primary else Color.Transparent,
-                                    scaleTo = 1.03f,
+                                    baseBorder = if (active) MaterialTheme.colorScheme.primary.copy(alpha = 0.85f) else MaterialTheme.colorScheme.outlineVariant,
+                                    focusBorder = MaterialTheme.colorScheme.focus,
+                                    background = when {
+                                        focused -> MaterialTheme.colorScheme.primary
+                                        active -> MaterialTheme.colorScheme.primary.copy(alpha = 0.16f)
+                                        else -> Color.Transparent
+                                    },
+                                    scaleTo = FocusScale.chip,
+                                    onFocus = { focused = it },
                                     onClick = { season = number },
                                 ) {
                                     Box(Modifier.fillMaxHeight().padding(horizontal = 14.dp), contentAlignment = Alignment.Center) {
                                         Txt(
                                             "SEASON $number",
-                                            cond(12.sp, if (active) MaterialTheme.colorScheme.background else MaterialTheme.colorScheme.onSurfaceVariant, 2.sp),
+                                            cond(
+                                                12.sp,
+                                                when {
+                                                    focused -> MaterialTheme.colorScheme.onPrimary
+                                                    active -> MaterialTheme.colorScheme.primary
+                                                    else -> MaterialTheme.colorScheme.onSurfaceVariant
+                                                },
+                                                2.sp,
+                                            ),
                                             maxLines = 1,
                                         )
                                     }
@@ -397,7 +433,7 @@ fun SeriesDetailDialog(
                         LazyColumn(
                             Modifier.fillMaxWidth().weight(1f),
                             verticalArrangement = Arrangement.spacedBy(6.dp),
-                            contentPadding = PaddingValues(4.dp),
+                            contentPadding = PaddingValues(horizontal = Space.xs, vertical = Space.xxs),
                         ) {
                             items(episodes.distinctBy { it.key }, key = { it.key }) { episode ->
                                 EpisodeRow(episode, playback, isNext = episode.key == next?.key) { play(episode) }
@@ -418,7 +454,8 @@ private fun EpisodeRow(episode: SeriesEpisode, playback: PlaybackStore, isNext: 
         modifier = Modifier.fillMaxWidth().height(72.dp),
         shape = RoundedCornerShape(Radii.sm),
         baseBorder = if (isNext) MaterialTheme.colorScheme.primary.copy(alpha = 0.6f) else MaterialTheme.colorScheme.outlineVariant,
-        scaleTo = 1.02f,
+        focusBorder = MaterialTheme.colorScheme.focus,
+        scaleTo = FocusScale.row,
         onClick = onClick,
     ) {
         Row(Modifier.fillMaxSize().padding(6.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -438,12 +475,12 @@ private fun EpisodeRow(episode: SeriesEpisode, playback: PlaybackStore, isNext: 
             Column(Modifier.weight(1f)) {
                 Txt("${episode.label} - ${episode.title}", cond(15.sp, MaterialTheme.colorScheme.onSurface, 0.6.sp), maxLines = 1)
                 if (episode.plot.isNotBlank()) Txt(episode.plot, body(13.sp, MaterialTheme.colorScheme.muted), maxLines = 1)
-                if (episode.durationSec > 0) Txt(runtime(episode.durationSec), slab(10.sp, MaterialTheme.colorScheme.muted, 1.4.sp), maxLines = 1)
+                if (episode.durationSec > 0) Txt(runtime(episode.durationSec), labelCaps(10.sp, MaterialTheme.colorScheme.muted, 1.4.sp), maxLines = 1)
             }
             Spacer(Modifier.width(10.dp))
             when {
-                watched -> Txt("WATCHED", slab(11.sp, MaterialTheme.colorScheme.secondary, 1.6.sp), maxLines = 1)
-                isNext -> Txt("UP NEXT", slab(11.sp, MaterialTheme.colorScheme.primary, 1.6.sp), maxLines = 1)
+                watched -> Txt(stringResource(R.string.od_watched), labelCaps(11.sp, MaterialTheme.colorScheme.secondary, 1.6.sp), maxLines = 1)
+                isNext -> Txt(stringResource(R.string.od_up_next), labelCaps(11.sp, MaterialTheme.colorScheme.primary, 1.6.sp), maxLines = 1)
             }
             Spacer(Modifier.width(6.dp))
         }

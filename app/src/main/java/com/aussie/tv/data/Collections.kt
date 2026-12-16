@@ -55,6 +55,14 @@ object CollectionsRepository {
         12 to "Adventure",
     )
 
+    /**
+     * A rail previews at most this many titles per media type — one full mosaic
+     * page at [com.aussie.tv.ui.DenseColumns] columns. Deep sources (a 5000-item
+     * debrid account) must not bury the tab; the wall is a curated head, not the
+     * whole library.
+     */
+    internal const val ROW_CAP = 42
+
     suspend fun build(prefs: Prefs, debrid: List<DebridItem>, iptv: IptvData?): List<CollectionRow> =
         withContext(Dispatchers.IO) {
             val rows = ArrayList<CollectionRow>()
@@ -68,33 +76,41 @@ object CollectionsRepository {
                 }
             }
 
-            // Watchlist + recommendations + calendar (Trakt)
-            if (prefs.hasTrakt) {
+            // Watchlist + recommendations + calendar (Trakt). Opening a Trakt
+            // row means finding its title in TMDB, so it needs a metadata key.
+            if (prefs.hasTrakt && prefs.hasMetadata) {
                 attempt {
                     val items = TraktSession.call(prefs) { p ->
                         TraktRepository.watchlistMovies(p) + TraktRepository.watchlistShows(p)
                     }
-                        .map { TraktItem -> CollectionItem(TraktItem.id, TraktItem.mediaType, TraktItem.title, null, null, "trakt") }
+                        .map { it.toCollectionItem() }
+                        .take(ROW_CAP)
                     if (items.isNotEmpty()) rows.add(CollectionRow("watchlist", "Your watchlist", items))
                 }
                 attempt {
                     val items = TraktSession.call(prefs) { p ->
                         TraktRepository.recommendationsMovies(p) + TraktRepository.recommendationsShows(p)
                     }
-                        .map { CollectionItem(it.id, it.mediaType, it.title, null, null, "trakt") }
+                        .map { it.toCollectionItem() }
+                        .take(ROW_CAP)
                     if (items.isNotEmpty()) rows.add(CollectionRow("recommended", "Picked for you", items))
                 }
                 attempt {
                     val entries = TraktSession.call(prefs) { p -> TraktRepository.calendarShows(p, 14) }
-                    val items = entries.map { CollectionItem(it.title + " " + it.episode, "tv", it.title, null, null, "trakt") }
+                    val items = entries.map {
+                        CollectionItem("trakt:${it.title}:${it.episode}", "tv", it.title, null, null, "trakt")
+                    }
                     if (items.isNotEmpty()) rows.add(CollectionRow("calendar", "Airing soon", items))
                 }
             }
 
-            // Debrid cloud library
+            // Debrid cloud library. An account can hold thousands of releases, so
+            // the row previews the newest ROW_CAP; everything else still plays
+            // from MY LIST and CONTINUE WATCHING.
             if (debrid.isNotEmpty()) {
-                val items = debrid.map { d ->
-                    CollectionItem(d.key, "movie", d.title, null, null, "debrid")
+                // A cloud release can be a film or a show: its detail page decides.
+                val items = debrid.take(ROW_CAP).map { d ->
+                    CollectionItem(d.key, "cloud", d.title, null, null, "debrid")
                 }
                 rows.add(CollectionRow("cloud", "Your library", items))
             }
@@ -103,14 +119,16 @@ object CollectionsRepository {
             iptv?.let { data ->
                 val sports = Sports.channels(data)
                 if (sports.isNotEmpty()) {
-                    val items = sports.take(24).map { c ->
+                    val items = sports.take(ROW_CAP).map { c ->
                         CollectionItem(c.id, "live", c.name, c.logo, null, "iptv")
                     }
                     rows.add(CollectionRow("sports", "Live sports", items))
                 }
             }
 
-            // Genre rails (parallel, capped)
+            // Genre rails (parallel). Each rail asks TMDB once per media type so the
+            // TV tab gets genre browsing too; the tab filter splits the row, and each
+            // half is capped so every wall is the same visual weight.
             if (prefs.hasMetadata) {
                 val promoted = Holiday.promotedGenreId(java.time.LocalDate.now().monthValue)
                 val ordered = if (promoted != null) listOf(promoted to Holiday.promotedGenreName(java.time.LocalDate.now().monthValue)) + GENRE_RAILS.filter { it.first != promoted } else GENRE_RAILS
@@ -118,7 +136,9 @@ object CollectionsRepository {
                     val jobs = ordered.map { (id, name) ->
                         async {
                             attempt {
-                                val items = MetadataRepository.discover(prefs, "movie", id).map { it.toItem("tmdb") }
+                                val films = MetadataRepository.discover(prefs, "movie", id).map { it.toItem("tmdb") }
+                                val shows = MetadataRepository.discover(prefs, "tv", id).map { it.toItem("tmdb") }
+                                val items = films.take(ROW_CAP) + shows.take(ROW_CAP)
                                 if (items.isNotEmpty()) CollectionRow("genre_$id", name, items) else null
                             }.getOrNull()
                         }
@@ -141,3 +161,18 @@ object CollectionsRepository {
     )
 
 }
+
+/**
+ * A Trakt row opens by its own TMDB id when it has one, else by name. The id
+ * carries the media type: Trakt numbers movies and shows in separate
+ * sequences, and the merged row's key must stay unique across both.
+ */
+internal fun TraktItem.toCollectionItem() = CollectionItem(
+    id = "$mediaType:$id",
+    mediaType = if (mediaType == "movie") "movie" else "tv",
+    title = title,
+    posterUrl = thumb,
+    backdropUrl = null,
+    source = "trakt",
+    tmdbId = tmdbId?.toLong(),
+)

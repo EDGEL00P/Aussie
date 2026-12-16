@@ -1,5 +1,6 @@
 package com.aussie.tv.ui
 
+import androidx.compose.animation.Crossfade
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
@@ -20,9 +21,10 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.ui.Alignment
@@ -35,7 +37,13 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.repeatOnLifecycle
 import com.aussie.tv.data.AppState
+import com.aussie.tv.data.Spoiler
+import com.aussie.tv.data.SportsEngine
+import com.aussie.tv.data.attempt
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
@@ -50,38 +58,136 @@ private val QUARTER_RE = Regex("(\\d)(?:ST|ND|RD|TH)\\s+QUARTER")
  */
 val LocalLiveBugs = compositionLocalOf<Map<String, HomeScoreCard>> { emptyMap() }
 
+/** All live two-sided sports matches across leagues, for rotating player scorebugs. */
+val LocalLiveSportCards = compositionLocalOf<List<HomeScoreCard>> { emptyList() }
+
+/** Spoiler switch: when on, every bug renders the placeholder instead of the score. */
+val LocalSpoilerFree = compositionLocalOf { false }
+
 /** Builds the channel -> live match map from the feed and the guide, refreshed every 30 s off Main. */
 @Composable
 fun ProvideLiveBugs(state: AppState, enabled: Boolean, content: @Composable () -> Unit) {
+    val lifecycleOwner = LocalLifecycleOwner.current
     val channels = state.iptv?.channels.orEmpty()
     val liveFixtures = state.liveFixtures
     val homeFixtures = state.homeFixtures
     val sportsEvents = state.sportsEvents
     var bugs by remember { mutableStateOf<Map<String, HomeScoreCard>>(emptyMap()) }
-    LaunchedEffect(enabled, liveFixtures, homeFixtures, sportsEvents, channels) {
+    var liveCards by remember { mutableStateOf<List<HomeScoreCard>>(emptyList()) }
+    LaunchedEffect(lifecycleOwner, enabled, liveFixtures, homeFixtures, sportsEvents, channels) {
         if (!enabled) {
             if (bugs.isNotEmpty()) bugs = emptyMap()
+            if (liveCards.isNotEmpty()) liveCards = emptyList()
+            return@LaunchedEffect
+        }
+        lifecycleOwner.repeatOnLifecycle(Lifecycle.State.STARTED) {
+            while (true) {
+                val now = System.currentTimeMillis()
+                val computed = attempt {
+                    withContext(Dispatchers.Default) {
+                        val cards = homeScoreCards(
+                            // Fresh 30-second liveFixtures MUST come first so distinctBy keeps live updates over stale homeFixtures.
+                            liveFixtures.values.flatten() + homeFixtures,
+                            sportsEvents,
+                            now,
+                            limit = 400,
+                            channels = channels,
+                        )
+                        val live = cards
+                            .filter { it.state == HomeScoreCard.State.LIVE && it.isMatch }
+                            .sortedByDescending { it.homeScore != null }
+                        liveBugMap(live) to live
+                    }
+                }.getOrNull()
+                if (computed != null) {
+                    if (computed.first != bugs) bugs = computed.first
+                    if (computed.second != liveCards) liveCards = computed.second
+                }
+                delay(30_000)
+            }
+        }
+    }
+    CompositionLocalProvider(
+        LocalLiveBugs provides bugs,
+        LocalLiveSportCards provides liveCards,
+        content = content,
+    )
+}
+
+/**
+ * Live matches to rotate in the player scorebug:
+ * 1. The channel's own live match (if any)
+ * 2. Every other live match in the same league (e.g. NFL RedZone, NBA slate)
+ * 3. Every other live match across all major sports
+ */
+fun relatedLiveBugs(
+    primary: HomeScoreCard?,
+    leagueKey: String?,
+    allLive: List<HomeScoreCard>,
+): List<HomeScoreCard> {
+    val key = leagueKey ?: primary?.leagueKey
+    val out = ArrayList<HomeScoreCard>(allLive.size + 1)
+    val seen = HashSet<String>(allLive.size + 1)
+    if (primary != null && seen.add(primary.key)) out.add(primary)
+    if (key != null) {
+        allLive.forEach { card ->
+            if (card.leagueKey == key && seen.add(card.key)) out.add(card)
+        }
+    }
+    allLive.forEach { card ->
+        if (seen.add(card.key)) out.add(card)
+    }
+    return out
+}
+
+/**
+ * Broadcast scorebug that rotates through [cards] every 7 seconds when multiple
+ * related games are live at once (e.g. NFL RedZone or simultaneous NBA games).
+ */
+@Composable
+fun RotatingScorebug(
+    cards: List<HomeScoreCard>,
+    size: BugSize,
+    modifier: Modifier = Modifier,
+    flat: Boolean = false,
+) {
+    if (cards.isEmpty()) return
+    var index by remember(cards.map { it.key }) { mutableIntStateOf(0) }
+    LaunchedEffect(cards.size) {
+        if (cards.size <= 1) {
+            index = 0
             return@LaunchedEffect
         }
         while (true) {
-            val now = System.currentTimeMillis()
-            val computed = withContext(Dispatchers.Default) {
-                liveBugMap(
-                    homeScoreCards(
-                        // Fresh 30-second liveFixtures MUST come first so distinctBy keeps live updates over stale homeFixtures.
-                        liveFixtures.values.flatten() + homeFixtures,
-                        sportsEvents,
-                        now,
-                        limit = 400,
-                        channels = channels,
-                    ),
-                )
-            }
-            if (computed != bugs) bugs = computed
-            delay(30_000)
+            delay(7_000)
+            index = (index + 1) % cards.size
         }
     }
-    CompositionLocalProvider(LocalLiveBugs provides bugs, content = content)
+    val current = cards[index.coerceIn(0, cards.lastIndex)]
+    Row(
+        modifier = modifier,
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Crossfade(targetState = current, animationSpec = tween(320), label = "scorebugRotate") { card ->
+            BroadcastBug(card, size, flat = flat)
+        }
+        if (cards.size > 1) {
+            Spacer(Modifier.width(6.dp))
+            Box(
+                modifier = Modifier
+                    .clip(RoundedCornerShape(4.dp))
+                    .background(ScorebugState.copy(alpha = 0.88f))
+                    .padding(horizontal = 7.dp, vertical = 4.dp),
+                contentAlignment = Alignment.Center,
+            ) {
+                Txt(
+                    "${index + 1}/${cards.size}",
+                    labelCaps(10.sp, PlayerPaper.copy(alpha = 0.85f), 1.0.sp),
+                    maxLines = 1,
+                )
+            }
+        }
+    }
 }
 
 /** Every live two-sided match, keyed by each channel that carries it. A scored card wins a tie. */
@@ -100,15 +206,25 @@ fun liveBugMap(cards: List<HomeScoreCard>): Map<String, HomeScoreCard> {
  */
 @Composable
 fun LiveScorePoller(state: AppState, channelId: String?, enabled: Boolean) {
-    LaunchedEffect(channelId, enabled, state.sportsEvents) {
+    val lifecycleOwner = LocalLifecycleOwner.current
+    // Read the bug map inside the loop. A new live score must not restart this
+    // effect: the restart skips the wait and polls the league again at once.
+    val liveBugs = rememberUpdatedState(LocalLiveBugs.current)
+    LaunchedEffect(lifecycleOwner, channelId, enabled, state.sportsEvents) {
         if (!enabled || channelId == null) return@LaunchedEffect
-        while (true) {
-            val now = System.currentTimeMillis()
-            val event = state.sportsEvents.firstOrNull { ev ->
-                ev.program.start <= now && ev.program.stop > now && ev.channels.any { it.id == channelId }
+        val channelName = state.iptv?.channels?.firstOrNull { it.id == channelId }?.name.orEmpty()
+        lifecycleOwner.repeatOnLifecycle(Lifecycle.State.STARTED) {
+            while (true) {
+                val now = System.currentTimeMillis()
+                val event = state.sportsEvents.firstOrNull { ev ->
+                    ev.program.start <= now && ev.program.stop > now && ev.channels.any { it.id == channelId }
+                }
+                val leagueKey = event?.info?.leagueKey
+                    ?: liveBugs.value[channelId]?.leagueKey
+                    ?: SportsEngine.leagueForText(channelName)?.key
+                if (leagueKey != null) attempt { state.pollLeague(leagueKey) }
+                delay(if (leagueKey != null) 30_000 else 120_000)
             }
-            event?.info?.leagueKey?.let { state.pollLeague(it) }
-            delay(if (event != null) 30_000 else 120_000)
         }
     }
 }
@@ -135,17 +251,13 @@ enum class BugSize(
 ) {
     /** Over full-screen video. */
     Large(48.dp, 21.sp, 26.sp, 15.sp, 30.dp, 118.dp, 58.dp, true),
-    /** Inside a 300 dp score card, under its own league header. */
-    Card(30.dp, 14.sp, 17.sp, 11.sp, 18.dp, 60.dp, 34.dp, false),
+    /** Inside a 240 dp Home score card, under its own league header. */
+    Card(26.dp, 12.sp, 14.sp, 11.sp, 12.dp, 40.dp, 22.dp, false),
     /** List rows and the featured match. */
     Medium(34.dp, 15.sp, 19.sp, 12.sp, 20.dp, 84.dp, 42.dp, true),
     /** Channel tiles. */
     Small(22.dp, 10.sp, 12.sp, 8.sp, 0.dp, 34.dp, 22.dp, false),
 }
-
-private val BUG_INK = Color(0xFF0D0E11)
-private val BUG_SCORE = Color(0xFF17191E)
-private val BUG_STATE = Color(0xFF2A2D34)
 
 /**
  * Broadcast scorebug: league, each side on its club colour with the score
@@ -161,6 +273,8 @@ fun BroadcastBug(
     flat: Boolean = false,
 ) {
     if (!card.isMatch) return
+    val awayName = card.away ?: return
+    val spoiler = LocalSpoilerFree.current
     val shape = RoundedCornerShape(if (size == BugSize.Small) 2.dp else 4.dp)
     Column(
         modifier
@@ -169,7 +283,7 @@ fun BroadcastBug(
             .clip(shape),
     ) {
         Row(
-            Modifier.then(if (fill) Modifier.fillMaxWidth() else Modifier).height(size.height).background(BUG_INK),
+            Modifier.then(if (fill) Modifier.fillMaxWidth() else Modifier).height(size.height).background(ScorebugInk),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             if (size.showLeague) {
@@ -182,12 +296,15 @@ fun BroadcastBug(
                     Txt(card.league.uppercase(Locale.US).take(6), cond(size.meta, MaterialTheme.colorScheme.onSurface, 1.2.sp), maxLines = 1)
                 }
             }
-            BugSide(card.key, card.homeAbbr, card.home, card.homeLogo, card.homeColor, card.homeScore, card.sportKey, size)
-            Box(Modifier.width(1.dp).fillMaxHeight().background(BUG_INK))
-            BugSide(card.key, card.awayAbbr ?: teamAbbr(card.away!!), card.away!!, card.awayLogo, card.awayColor, card.awayScore, card.sportKey, size)
+            val showState = card.state != HomeScoreCard.State.SOON || size == BugSize.Small
+            val fillSides = fill && !showState
+            val sideMod = if (fillSides) Modifier.weight(1f) else Modifier
+            BugSide(card.key, card.homeAbbr, card.home, card.homeLogo, card.homeColor, Spoiler.mask(card.homeScore, spoiler), card.sportKey, size, sideMod, fillSides)
+            Box(Modifier.width(1.dp).fillMaxHeight().background(ScorebugInk))
+            BugSide(card.key, card.awayAbbr ?: teamAbbr(awayName), awayName, card.awayLogo, card.awayColor, Spoiler.mask(card.awayScore, spoiler), card.sportKey, size, sideMod, fillSides)
             // A game not yet started has no score-strip state to show: its kick-off
             // time is printed in full under the names instead of squeezed in here.
-            if (card.state != HomeScoreCard.State.SOON || size == BugSize.Small) {
+            if (showState) {
                 BugState(card, size, if (fill) Modifier.weight(1f) else Modifier)
             }
         }
@@ -205,19 +322,33 @@ private fun BugSide(
     score: String?,
     sportKey: String?,
     size: BugSize,
+    modifier: Modifier = Modifier,
+    fillSide: Boolean = false,
 ) {
     val fill = color?.let { argb(it) } ?: MaterialTheme.colorScheme.surfaceContainerHigh
-    val ink = if (fill.luminance() > 0.55f) BUG_INK else Color.White
-    Row(Modifier.fillMaxHeight(), verticalAlignment = Alignment.CenterVertically) {
+    val ink = if (fill.luminance() > 0.55f) ScorebugInk else PlayerPaper
+    val padH = when (size) {
+        BugSize.Card -> 3.dp
+        BugSize.Small -> 4.dp
+        else -> 6.dp
+    }
+    val crestGap = if (size == BugSize.Card) 3.dp else 6.dp
+    val abbrLimit = if (size == BugSize.Card) 3 else 4
+    Row(modifier.fillMaxHeight(), verticalAlignment = Alignment.CenterVertically) {
         Row(
-            Modifier.widthIn(min = size.side).fillMaxHeight().background(fill).padding(horizontal = 6.dp),
+            Modifier
+                .then(if (fillSide && score == null) Modifier.weight(1f) else Modifier)
+                .widthIn(min = size.side)
+                .fillMaxHeight()
+                .background(fill)
+                .padding(horizontal = padH),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             if (size.crest > 0.dp) {
                 Crest(name, logo, ink, size.crest, sportKey)
-                Spacer(Modifier.width(6.dp))
+                Spacer(Modifier.width(crestGap))
             }
-            Txt(abbr.uppercase(Locale.US).take(4), cond(size.abbr, ink, 0.8.sp), maxLines = 1)
+            Txt(abbr.uppercase(Locale.US).take(abbrLimit), cond(size.abbr, ink, 0.8.sp), maxLines = 1)
         }
         if (score != null) ScoreCell(matchKey, score, size)
     }
@@ -235,12 +366,17 @@ private fun ScoreCell(matchKey: String, score: String, size: BugSize) {
             flash = false
         }
     }
-    val bg by animateColorAsState(if (flash) MaterialTheme.colorScheme.primary else BUG_SCORE, tween(350), label = "bug-score")
+    val bg by animateColorAsState(if (flash) MaterialTheme.colorScheme.primary else ScorebugScore, tween(350), label = "bug-score")
+    val padH = when (size) {
+        BugSize.Card -> 3.dp
+        BugSize.Small -> 4.dp
+        else -> 6.dp
+    }
     Box(
-        Modifier.widthIn(min = size.scoreCell).fillMaxHeight().background(bg).padding(horizontal = 6.dp),
+        Modifier.widthIn(min = size.scoreCell).fillMaxHeight().background(bg).padding(horizontal = padH),
         contentAlignment = Alignment.Center,
     ) {
-        Txt(score, digits(size.score, if (flash) BUG_INK else Color.White, 0.5.sp), maxLines = 1)
+        Txt(score, digits(size.score, if (flash) ScorebugInk else PlayerPaper, 0.5.sp), maxLines = 1)
     }
 }
 
@@ -249,21 +385,43 @@ private fun BugState(card: HomeScoreCard, size: BugSize, modifier: Modifier = Mo
     val live = card.state == HomeScoreCard.State.LIVE
     val period = bugPeriod(card)
     val clock = bugClock(card)
+    val padH = when (size) {
+        BugSize.Card -> 4.dp
+        BugSize.Small -> 5.dp
+        else -> 10.dp
+    }
+    val iconSize = when (size) {
+        BugSize.Card, BugSize.Small -> 9.dp
+        else -> 13.dp
+    }
+    val iconGap = when (size) {
+        BugSize.Card, BugSize.Small -> 3.dp
+        else -> 6.dp
+    }
+    val clockGap = when (size) {
+        BugSize.Card, BugSize.Small -> 3.dp
+        else -> 8.dp
+    }
     Row(
-        modifier.fillMaxHeight().background(BUG_STATE).padding(horizontal = if (size == BugSize.Small) 5.dp else 10.dp),
+        modifier.fillMaxHeight().background(ScorebugState).padding(horizontal = padH),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         if (live) {
             // The live signal icon marks an in-play game; text alone did not read as live.
-            GlyphIcon(Glyph.Sensors, if (size == BugSize.Small) 9.dp else 13.dp, MaterialTheme.colorScheme.error)
-            Spacer(Modifier.width(if (size == BugSize.Small) 3.dp else 6.dp))
+            GlyphIcon(Glyph.Sensors, iconSize, MaterialTheme.colorScheme.error)
+            Spacer(Modifier.width(iconGap))
         }
         if (period.isNotBlank()) {
-            Txt(period, cond(size.meta, MaterialTheme.colorScheme.primary, 1.sp), maxLines = 1)
+            Txt(
+                period,
+                cond(size.meta, MaterialTheme.colorScheme.primary, 1.sp),
+                modifier = if (clock.isNotBlank()) Modifier.weight(1f, fill = false) else Modifier,
+                maxLines = 1,
+            )
         }
         if (clock.isNotBlank()) {
-            if (period.isNotBlank()) Spacer(Modifier.width(if (size == BugSize.Small) 3.dp else 8.dp))
-            Txt(clock, digits(size.meta * 1.15f, Color.White, 0.5.sp), maxLines = 1)
+            if (period.isNotBlank()) Spacer(Modifier.width(clockGap))
+            Txt(clock, digits(size.meta * 1.15f, PlayerPaper, 0.5.sp), maxLines = 1)
         }
     }
 }

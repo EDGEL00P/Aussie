@@ -22,18 +22,33 @@ class ShelfPagingSource(
         return try {
             val collected = ArrayList<TmdbCard>()
             var lastError: Throwable? = null
+            var endReached = false
+            var pagesRead = 0
             for (step in 0 until upstreamPagesPerLoad) {
                 val page = start + step
-                if (page > MAX_PAGE) break
+                if (page > MAX_PAGE) {
+                    endReached = true
+                    break
+                }
                 val res = attempt { TmdbShelves.page(prefs, shelf, page) }
-                res.onSuccess { collected += it }
-                    .onFailure { lastError = it }
+                if (res.isSuccess) {
+                    val batch = res.getOrDefault(emptyList())
+                    pagesRead++
+                    if (batch.isEmpty()) {
+                        endReached = true
+                        break
+                    }
+                    collected += batch
+                } else {
+                    lastError = res.exceptionOrNull()
+                    break
+                }
             }
             if (collected.isEmpty() && lastError != null) {
                 return LoadResult.Error(lastError)
             }
             val items = collected.distinctBy { it.key }
-            val next = (start + upstreamPagesPerLoad).takeIf { it <= MAX_PAGE && items.isNotEmpty() }
+            val next = (start + pagesRead).takeIf { !endReached && pagesRead > 0 && it <= MAX_PAGE && items.isNotEmpty() }
             LoadResult.Page(
                 data = items,
                 prevKey = if (start == 1) null else (start - upstreamPagesPerLoad).coerceAtLeast(1),
